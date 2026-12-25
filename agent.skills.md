@@ -1,0 +1,32 @@
+# Agent skills for thai_3up_importer
+
+## Project context
+
+- Build and maintain a Python desktop application using PySide6 and MySQL Connector/Python.
+- Keep database access in `db/repository.py`, archive parsing in `services/archive_extractor.py`, and UI/background work in `ui/`.
+- Use `.env.example` for configuration documentation. Never commit `.env` credentials or other secrets.
+
+## Implementation practices
+
+- Use parameterized `%s` placeholders for all SQL values. SQL identifiers cannot be parameterized; validate and quote them before dynamic DDL.
+- Keep MySQL connections and cursors scoped to an operation and close them on both success and failure. Roll back failed writes and surface errors.
+- Keep archive parsing pure and testable without MySQL. Preserve leading zeroes in six-digit First Prize values and three-digit 3UP values.
+- Keep import work off the UI thread, report progress, and retain cooperative cancellation.
+- Keep benchmark database reads and walk-forward evaluation off the UI thread. Use run IDs/cancellation guards so stale results cannot replace newer parameter runs.
+- Keep benchmark audit rows prior-only: construct ranks and previews from state before adding the evaluated draw, and preserve the strict `draw_date < target_date` boundary.
+- Keep coverage scanning descriptive rather than authoritative: flag long date gaps and suspicious dates, but account for Thai GLO holiday shifts and never label an estimated standard 1st/16th slot as a confirmed missing draw.
+- Keep sub-period drift evaluation chronological and prior-only. Reuse the walk-forward scoring state/metrics, mark periods with too few held-out draws `insufficient_data`, and do not change existing benchmark math or CLI defaults.
+- Run coverage and drift calculations in the existing benchmark worker; preserve the UI thread, run-ID stale-result guard, dark-blue theme, and high-contrast table selection.
+- Treat lottery benchmark metrics as historical experiments, not predictions. Keep the disclaimer, random-baseline comparison, multiple-comparisons caveat, and reproducible raw report visible in the UI.
+- Retain each benchmark parameter set and its report for the current session so selecting a prior run restores its comparison, audit, and report views.
+- Preserve existing UI-facing repository methods when adding or renaming APIs; update direct callers together.
+- Keep exported 3UP data limited to `draw_date`, `first_prize_6d`, and `prize_3up`.
+
+## Validation
+
+- Use the project's configured Python environment.
+- Run all unit tests with `python -m unittest discover -s tests`.
+- Run `python -m compileall services db ui tests` after Python changes.
+- Database behavior should be unit-tested with a mocked connector; do not require production credentials for tests.
+- Test benchmark audit rankings against a strictly prior-only reference and verify parameter-run selection, filtering, and stale-worker suppression.
+- Test coverage estimates against ordinary 1st/16th schedules and holiday-shift examples; test drift periods for strict prior-only behavior and insufficient-data labeling.

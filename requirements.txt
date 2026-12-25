@@ -1,0 +1,4 @@
+PySide6>=6.6
+mysql-connector-python>=8.2
+python-dotenv>=1.0
+# Optional: pandas, for future spreadsheet-oriented archive formats.

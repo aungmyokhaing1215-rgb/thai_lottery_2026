@@ -1,0 +1,150 @@
+# Thai 3UP Importer
+
+A PySide6 desktop application for importing First Prize results from a local
+[`vicha-w/thai-lotto-archive`](https://github.com/vicha-w/thai-lotto-archive)
+clone into MySQL. The app derives 3UP from the last three digits of the
+six-digit First Prize and preserves leading zeroes.
+
+## Requirements
+
+- Python 3.10 or newer
+- MySQL Server 8.0 or newer (or a compatible MySQL server)
+- A local archive clone, or supported archive data files (`.csv`, `.json`,
+  `.jsonl`, or `.txt`)
+
+## Local setup (Windows PowerShell)
+
+Run these commands from the project directory:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Edit `.env` and set the connection values for your MySQL server:
+
+```dotenv
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3306
+MYSQL_USER=root
+MYSQL_PASSWORD=your-local-mysql-password
+MYSQL_DATABASE=thai_lottery
+MYSQL_CONNECT_TIMEOUT=10
+```
+
+Keep `.env` private and do not commit real credentials.
+
+### Create the database and table
+
+The **Test MySQL** button verifies connectivity; it does not create database
+objects. Create the database and apply the project schema once before importing.
+If the MySQL command-line client is on `PATH`, run:
+
+```powershell
+mysql -h 127.0.0.1 -P 3306 -u root -p -e "CREATE DATABASE IF NOT EXISTS thai_lottery;"
+Get-Content .\db\schema.sql -Raw | mysql -h 127.0.0.1 -P 3306 -u root -p thai_lottery
+```
+
+Enter the MySQL password when prompted. Alternatively, create a database named
+`thai_lottery` and run [`db/schema.sql`](db/schema.sql) in MySQL Workbench. If
+you chose a different database name, make `.env` and the schema command agree.
+
+## Run the application
+
+```powershell
+python app.py
+```
+
+1. Click **Test MySQL** to verify connectivity, or **Setup database** to opt in to
+   creating the configured database and table. Setup creates `MYSQL_DATABASE` and
+   applies [`db/schema.sql`](db/schema.sql); confirm the badge reports MySQL ready.
+2. Choose the root folder of the archive clone, or select a supported data file.
+3. Click **Extract & Import 3UP**. Scanning, parsing and batched upserts run in
+   a background thread; progress and warnings appear in the log panel.
+4. Filter results by draw year or 3UP. Use **Export CSV** or **Export JSON** to
+   save `draw_date`, `first_prize_6d`, and `prize_3up`.
+
+The importer reads the archive's per-draw TXT files (`FIRST` line, date in the
+filename), as well as compatible CSV, JSON, JSONL and TXT input. It normalizes
+ISO and Thai dates, converts Buddhist Era years to Gregorian years, skips
+malformed rows and duplicate draw dates in the import batch, and upserts by
+`draw_date`.
+
+## Experimental benchmark
+
+An optional historical benchmark compares a uniform random reference with a
+heuristic ranker (prior 3UP frequency, lagged/rolling digit statistics, draw
+month, and day-of-month) and a smoothed empirical lag-1/digit-class model.
+It uses an expanding-window walk-forward evaluation: every tested draw is scored
+using only earlier draws. It is an experiment, not a prediction feature or
+gambling advice, and a historical result does not imply future performance.
+
+After setting up the database, run:
+
+```powershell
+python -m services.ml_benchmark
+```
+
+By default, the first 100 chronological draws are initial history and every
+later draw is evaluated at K=10, 25, 50, and 100. `--min-history` and
+`--rolling-window` can adjust those settings. The report includes Hit@K,
+log-loss, multiclass Brier score, and an approximate binomial sanity check;
+nominal p-values are not corrected for multiple comparisons.
+
+Use `--drift-years 5` (the default) to append chronological sub-period metrics
+for Hit@10, log-loss, and Brier score; periods with too few held-out draws are
+marked `insufficient_data`. Use `--check-coverage` for a concise date-coverage
+summary. Coverage gaps and estimated missing standard 1st/16th slots are review
+signals only: Thai GLO holiday shifts (including dates around Dec 30, Jan 1,
+May 2, and Dec 17) can make a long interval legitimate, and estimated slots
+are not proof of missing imports.
+
+The same benchmark is available in the desktop app's **Walk-Forward Benchmark**
+tab. Its database fetch and evaluation run in a background thread; the tab
+displays the comparison, parameter-run history, and prior-only actual-vs-ranker
+audit tables, plus the raw report. Select a saved parameter run to restore its
+views, filter the audit by date or 3UP, inspect a draw's prior-only Top-10
+context, and export the report as `.txt` or visible audit rows as CSV. Optional
+auto-run is off by default and debounced when enabled. The **Next-Draw
+Watchlist** view shows separate heuristic and statistical-ML desk-research
+rankings from the full stored history, with a tentative standard draw date,
+copy, and CSV export. Its warning remains explicit: this is historical ranking
+only, not a prediction or gambling advice; verify the official GLO schedule.
+The **Coverage & Gaps** and **Sub-Period Drift** views use the same fetched
+chronological rows and are computed in the benchmark worker. Coverage findings
+are advisory; drift metrics score each held-out draw using only strictly earlier
+draws and identify periods with insufficient evaluation data.
+
+## Tests
+
+Run the offline unit tests (the repository tests use a mocked MySQL connector):
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Optional syntax/bytecode check:
+
+```powershell
+python -m compileall config.py db services ui tests
+```
+
+## Project layout
+
+See [`project_Structure.md`](project_Structure.md) for the module map. Runtime
+dependencies are listed in [`requirements.txt`](requirements.txt); pandas is
+not needed for the current CSV/JSON/TXT importer.
+
+## Troubleshooting
+
+- **MySQL unavailable:** confirm the server is running, the host and port are
+  reachable, and the credentials in `.env` are correct.
+- **Database/table not found:** create `thai_lottery` and apply `db/schema.sql`
+  using the setup steps above.
+- **No records found:** choose the archive root or a supported data file, and
+  confirm the data includes a date and a First Prize value.
+- **Import/export errors:** inspect the progress log or the displayed error;
+  database and filesystem errors are surfaced instead of silently ignored.

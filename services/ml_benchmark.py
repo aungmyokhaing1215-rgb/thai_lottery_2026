@@ -1,0 +1,1032 @@
+"""Experimental walk-forward benchmarks for historical Thai 3UP draws.
+
+This module evaluates ranking methods only. Its scores are not predictions or
+advice, and past draws do not establish that future lottery outcomes are learnable.
+"""
+
+import argparse
+import math
+import re
+from collections import Counter, deque
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from db.repository import LotteryRepository
+
+
+TOP_K_VALUES = (10, 25, 50, 100)
+CODE_COUNT = 1000
+MODEL_NAMES = ("uniform_random", "heuristic", "statistical_ml")
+MIN_SUBPERIOD_OBSERVATIONS = 10
+RecordValue = Tuple[date, int]
+
+
+@dataclass(frozen=True)
+class ModelMetrics:
+    hit_rates: Dict[int, float]
+    log_loss: float
+    brier_score: float
+    z_scores: Dict[int, float]
+    p_values: Dict[int, float]
+
+
+@dataclass(frozen=True)
+class AuditRow:
+    draw_date: date
+    actual_3up: str
+    heuristic_rank: int
+    heuristic_hit_k: Dict[int, bool]
+    ml_rank: int
+    ml_hit_k: Dict[int, bool]
+    heuristic_top_10: Tuple[str, ...]
+    ml_top_10: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BenchmarkReport:
+    observations: int
+    min_history: int
+    first_test_date: date
+    last_test_date: date
+    results: Dict[str, ModelMetrics]
+    audit_rows: Tuple[AuditRow, ...] = ()
+
+
+@dataclass(frozen=True)
+class WatchlistCandidate:
+    rank: int
+    code: str
+    ranker_score: float
+    gap_draws: Optional[int]
+    rolling_frequency: int
+    digit_sum: int
+    pattern: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class NextDrawWatchlist:
+    latest_draw_date: date
+    tentative_target_date: date
+    rolling_window: int
+    rolling_observations: int
+    heuristic: Tuple[WatchlistCandidate, ...]
+    statistical_ml: Tuple[WatchlistCandidate, ...]
+
+
+@dataclass(frozen=True)
+class CoverageGap:
+    prev_date: date
+    next_date: date
+    gap_days: int
+    expected_missing_slots: int
+    severity: str
+
+
+@dataclass(frozen=True)
+class CoverageReport:
+    total_rows: int
+    min_date: Optional[date]
+    max_date: Optional[date]
+    duplicate_count: int
+    gaps: Tuple[CoverageGap, ...]
+    missing_slot_estimate: int
+    date_anomalies: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PeriodDriftRow:
+    period_label: str
+    start_date: date
+    end_date: date
+    observations: int
+    heuristic_hit_10: Optional[float]
+    ml_hit_10: Optional[float]
+    expected_hit_10: float
+    heuristic_log_loss: Optional[float]
+    ml_log_loss: Optional[float]
+    heuristic_brier: Optional[float]
+    ml_brier: Optional[float]
+    status: str
+
+
+class _History:
+    def __init__(self) -> None:
+        self.codes: Counter = Counter()
+        self.total = 0
+        self.month_codes: Dict[int, Counter] = {}
+        self.day_codes: Dict[int, Counter] = {}
+        self.position_digits = [Counter(), Counter(), Counter()]
+        self.transition_codes: Dict[int, Counter] = {}
+        self.transition_totals: Counter = Counter()
+        self.recent: Deque[RecordValue] = deque()
+        self.recent_position_digits = [Counter(), Counter(), Counter()]
+
+    def add(self, record: RecordValue, rolling_window: int) -> None:
+        draw_date, code = record
+        if self.recent:
+            previous_code = self.recent[-1][1]
+            following = self.transition_codes.setdefault(previous_code, Counter())
+            following[code] += 1
+            self.transition_totals[previous_code] += 1
+
+        self.codes[code] += 1
+        self.total += 1
+        self.month_codes.setdefault(draw_date.month, Counter())[code] += 1
+        self.day_codes.setdefault(draw_date.day, Counter())[code] += 1
+        for position, digit in enumerate(f"{code:03d}"):
+            self.position_digits[position][digit] += 1
+
+        if len(self.recent) == rolling_window:
+            _, old_code = self.recent.popleft()
+            for position, digit in enumerate(f"{old_code:03d}"):
+                self.recent_position_digits[position][digit] -= 1
+                if self.recent_position_digits[position][digit] == 0:
+                    del self.recent_position_digits[position][digit]
+
+        self.recent.append(record)
+        for position, digit in enumerate(f"{code:03d}"):
+            self.recent_position_digits[position][digit] += 1
+
+
+def _as_record(row: Mapping[str, object]) -> RecordValue:
+    raw_date = row["draw_date"]
+    if isinstance(raw_date, datetime):
+        draw_date = raw_date.date()
+    elif isinstance(raw_date, date):
+        draw_date = raw_date
+    else:
+        draw_date = date.fromisoformat(str(raw_date))
+
+    raw_code = row["prize_3up"]
+    if isinstance(raw_code, bool):
+        raise ValueError("3UP codes must be three decimal digits.")
+    code = str(raw_code).strip()
+    if not re.fullmatch(r"[0-9]{1,3}", code):
+        raise ValueError("3UP codes must be three decimal digits.")
+    return draw_date, int(code)
+
+
+def _ordered_records(rows: Iterable[Mapping[str, object]]) -> List[RecordValue]:
+    records = sorted((_as_record(row) for row in rows), key=lambda item: item[0])
+    for previous, current in zip(records, records[1:]):
+        if previous[0] == current[0]:
+            raise ValueError(f"Duplicate draw date in benchmark data: {current[0]}")
+    return records
+
+
+def _draw_date_from_row(row: Mapping[str, object]) -> date:
+    raw_date = row["draw_date"]
+    if isinstance(raw_date, datetime):
+        return raw_date.date()
+    if isinstance(raw_date, date):
+        return raw_date
+    return date.fromisoformat(str(raw_date))
+
+
+def _next_standard_slot(slot: date) -> date:
+    if slot.day == 1:
+        return date(slot.year, slot.month, 16)
+    if slot.month == 12:
+        return date(slot.year + 1, 1, 1)
+    return date(slot.year, slot.month + 1, 1)
+
+
+def _expected_missing_slots(prev_date: date, next_date: date) -> int:
+    if prev_date.day < 16:
+        slot = date(prev_date.year, prev_date.month, 16)
+    elif prev_date.month == 12:
+        slot = date(prev_date.year + 1, 1, 1)
+    else:
+        slot = date(prev_date.year, prev_date.month + 1, 1)
+
+    missing = 0
+    while slot < next_date:
+        if (
+            (slot - prev_date).days > 3
+            and (next_date - slot).days > 3
+        ):
+            missing += 1
+        slot = _next_standard_slot(slot)
+    return missing
+
+
+def scan_draw_coverage(
+    rows: Iterable[Mapping[str, object]],
+    today: Optional[date] = None,
+) -> CoverageReport:
+    """Summarize duplicate dates, long intervals and advisory date anomalies."""
+    row_list = list(rows)
+    as_of = today or date.today()
+    dates: List[date] = []
+    anomalies: List[str] = []
+    for row_index, row in enumerate(row_list, start=1):
+        try:
+            dates.append(_draw_date_from_row(row))
+        except (KeyError, TypeError, ValueError):
+            anomalies.append(f"Unparseable draw date at input row {row_index}.")
+
+    if not dates:
+        if row_list and not anomalies:
+            anomalies.append("No parseable draw dates were found.")
+        return CoverageReport(
+            total_rows=len(row_list),
+            min_date=None,
+            max_date=None,
+            duplicate_count=0,
+            gaps=(),
+            missing_slot_estimate=0,
+            date_anomalies=tuple(anomalies),
+        )
+
+    date_counts = Counter(dates)
+    duplicate_count = sum(count - 1 for count in date_counts.values())
+    unique_dates = sorted(date_counts)
+    min_date = unique_dates[0]
+    max_date = unique_dates[-1]
+
+    for draw_date in unique_dates:
+        if draw_date.year < 1900:
+            anomalies.append(
+                f"Out-of-range year {draw_date.year} on {draw_date.isoformat()}."
+            )
+        elif draw_date.year >= 2400:
+            anomalies.append(
+                f"Possible unconverted Buddhist Era year on {draw_date.isoformat()}."
+            )
+        if draw_date > as_of:
+            anomalies.append(f"Future draw date: {draw_date.isoformat()}.")
+
+    recognized_shift_dates = {
+        draw_date
+        for draw_date in unique_dates
+        if (draw_date.month, draw_date.day)
+        in {(1, 1), (5, 2), (12, 17), (12, 30)}
+    }
+    if recognized_shift_dates:
+        examples = ", ".join(
+            draw_date.isoformat()
+            for draw_date in sorted(recognized_shift_dates)[:6]
+        )
+        anomalies.append(
+            "Recognized holiday-shift date pattern(s), not automatically "
+            f"counted as anomalies or missing slots: {examples}."
+        )
+
+    nonstandard_day_counts = Counter(
+        draw_date.day
+        for draw_date in unique_dates
+        if draw_date.day not in (1, 16)
+        and draw_date not in recognized_shift_dates
+    )
+    if nonstandard_day_counts:
+        day_summary = ", ".join(
+            f"day {day} ({count} draw{'s' if count != 1 else ''})"
+            for day, count in sorted(nonstandard_day_counts.items())
+        )
+        anomalies.append(
+            "Non-standard day-of-month cluster(s) require schedule review: "
+            f"{day_summary}."
+        )
+
+    gaps: List[CoverageGap] = []
+    for prev_date, next_date in zip(unique_dates, unique_dates[1:]):
+        gap_days = (next_date - prev_date).days
+        if gap_days <= 20:
+            continue
+        expected_slots = _expected_missing_slots(prev_date, next_date)
+        severity = (
+            "high"
+            if gap_days > 45 or expected_slots >= 2
+            else "moderate"
+        )
+        gaps.append(
+            CoverageGap(
+                prev_date=prev_date,
+                next_date=next_date,
+                gap_days=gap_days,
+                expected_missing_slots=expected_slots,
+                severity=severity,
+            )
+        )
+
+    return CoverageReport(
+        total_rows=len(row_list),
+        min_date=min_date,
+        max_date=max_date,
+        duplicate_count=duplicate_count,
+        gaps=tuple(gaps),
+        missing_slot_estimate=sum(gap.expected_missing_slots for gap in gaps),
+        date_anomalies=tuple(anomalies),
+    )
+
+
+def _global_probability(history: _History, code: int, alpha: float) -> float:
+    return (history.codes[code] + alpha) / (
+        history.total + alpha * CODE_COUNT
+    )
+
+
+def _smoothed_group_probability(
+    group: Counter,
+    group_size: int,
+    global_probability: float,
+    code: int,
+    alpha: float,
+) -> float:
+    return (group[code] + alpha * global_probability) / (group_size + alpha)
+
+
+def _heuristic_log_scores(
+    history: _History,
+    target_date: date,
+    alpha: float = 1.0,
+) -> List[float]:
+    recent_total = len(history.recent)
+    month_group = history.month_codes.get(target_date.month, Counter())
+    day_group = history.day_codes.get(target_date.day, Counter())
+    month_total = sum(month_group.values())
+    day_total = sum(day_group.values())
+    previous_code = history.recent[-1][1]
+    scores = []
+
+    for code in range(CODE_COUNT):
+        global_probability = _global_probability(history, code, alpha)
+        score = 0.25 * math.log(global_probability)
+        score += 0.20 * math.log(
+            _smoothed_group_probability(
+                month_group, month_total, global_probability, code, alpha
+            )
+        )
+        score += 0.15 * math.log(
+            _smoothed_group_probability(
+                day_group, day_total, global_probability, code, alpha
+            )
+        )
+        for position, digit in enumerate(f"{code:03d}"):
+            digit_probability = (
+                history.recent_position_digits[position][digit] + alpha
+            ) / (recent_total + 10 * alpha)
+            score += (0.40 / 3) * math.log(digit_probability)
+        if code == previous_code:
+            score += 0.15
+        scores.append(score)
+    return scores
+
+
+def _statistical_log_scores(history: _History, alpha: float = 1.0) -> List[float]:
+    previous_code = history.recent[-1][1]
+    transitions = history.transition_codes.get(previous_code, Counter())
+    transition_total = history.transition_totals[previous_code]
+    total = history.total
+    scores = []
+
+    for code in range(CODE_COUNT):
+        global_probability = _global_probability(history, code, alpha)
+        transition_probability = (
+            transitions[code] + alpha * global_probability
+        ) / (transition_total + alpha)
+        score = 0.30 * math.log(global_probability)
+        score += 0.45 * math.log(transition_probability)
+        for position, digit in enumerate(f"{code:03d}"):
+            digit_probability = (
+                history.position_digits[position][digit] + alpha
+            ) / (total + 10 * alpha)
+            score += (0.25 / 3) * math.log(digit_probability)
+        scores.append(score)
+    return scores
+
+
+def _probabilities(log_scores: Sequence[float]) -> List[float]:
+    maximum = max(log_scores)
+    weights = [math.exp(score - maximum) for score in log_scores]
+    denominator = sum(weights)
+    return [weight / denominator for weight in weights]
+
+
+def score_3up_candidates(
+    history: Iterable[Mapping[str, object]],
+    target_date: date,
+    rolling_window: int = 100,
+) -> Dict[str, float]:
+    """Return heuristic ranking scores based only on draws before target_date."""
+    if rolling_window < 1:
+        raise ValueError("rolling_window must be a positive integer.")
+    records = _ordered_records(history)
+    if not records:
+        raise ValueError("At least one historical draw is required.")
+    if records[-1][0] >= target_date:
+        raise ValueError("target_date must be later than every historical draw.")
+
+    state = _History()
+    for record in records:
+        state.add(record, rolling_window)
+    return {
+        f"{code:03d}": score
+        for code, score in enumerate(_heuristic_log_scores(state, target_date))
+    }
+
+
+def score_statistical_ml_candidates(
+    history: Iterable[Mapping[str, object]],
+    target_date: date,
+    rolling_window: int = 100,
+) -> Dict[str, float]:
+    """Return smoothed lag-1/digit-class scores using only prior draws."""
+    if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
+        raise ValueError("rolling_window must be a positive integer.")
+    records = _ordered_records(history)
+    if not records:
+        raise ValueError("At least one historical draw is required.")
+    if records[-1][0] >= target_date:
+        raise ValueError("target_date must be later than every historical draw.")
+
+    state = _History()
+    for record in records:
+        state.add(record, rolling_window)
+    return {
+        f"{code:03d}": score
+        for code, score in enumerate(_statistical_log_scores(state))
+    }
+
+
+def next_standard_draw_date(latest_draw_date: date) -> date:
+    """Return the next tentative standard 1st/16th date after the latest draw."""
+    if latest_draw_date.day < 16:
+        return date(latest_draw_date.year, latest_draw_date.month, 16)
+    if latest_draw_date.month == 12:
+        return date(latest_draw_date.year + 1, 1, 1)
+    return date(latest_draw_date.year, latest_draw_date.month + 1, 1)
+
+
+def build_next_draw_watchlist(
+    rows: Iterable[Mapping[str, object]],
+    rolling_window: int = 100,
+    top_k: int = 50,
+) -> NextDrawWatchlist:
+    """Build two historical-only candidate lists from all supplied prior draws."""
+    if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
+        raise ValueError("rolling_window must be a positive integer.")
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= CODE_COUNT:
+        raise ValueError(f"top_k must be an integer between 1 and {CODE_COUNT}.")
+
+    history_rows = list(rows)
+    records = _ordered_records(history_rows)
+    if not records:
+        raise ValueError("At least one historical draw is required.")
+    latest_draw_date = records[-1][0]
+    target_date = next_standard_draw_date(latest_draw_date)
+
+    score_sets = {
+        "heuristic": score_3up_candidates(
+            history_rows,
+            target_date,
+            rolling_window=rolling_window,
+        ),
+        "statistical_ml": score_statistical_ml_candidates(
+            history_rows,
+            target_date,
+            rolling_window=rolling_window,
+        ),
+    }
+    recent_records = records[-rolling_window:]
+    rolling_counts: Counter = Counter(code for _, code in recent_records)
+    last_seen: Dict[int, int] = {}
+    for index, (_, code) in enumerate(records):
+        last_seen[code] = index
+
+    ranked_candidates: Dict[str, Tuple[WatchlistCandidate, ...]] = {}
+    for ranker_name, scores in score_sets.items():
+        ranked_scores = sorted(
+            scores.items(),
+            key=lambda item: (-item[1], item[0]),
+        )[:top_k]
+        candidates = []
+        for rank, (code_text, ranker_score) in enumerate(ranked_scores, start=1):
+            code = int(code_text)
+            digits = f"{code:03d}"
+            gap = (
+                len(records) - 1 - last_seen[code]
+                if code in last_seen
+                else None
+            )
+            frequency = rolling_counts[code]
+            if len(set(digits)) == 1:
+                pattern = "Triple"
+            elif len(set(digits)) == 2:
+                pattern = "One pair"
+            else:
+                pattern = "All distinct"
+            if ranker_name == "heuristic":
+                reason = (
+                    "Prior frequency, lag, month/day and rolling digits; "
+                    f"recent {frequency}/{len(recent_records)}."
+                )
+            else:
+                reason = (
+                    "Smoothed prior-only lag-1 transition and positional "
+                    "digit-class score."
+                )
+            candidates.append(
+                WatchlistCandidate(
+                    rank=rank,
+                    code=code_text,
+                    ranker_score=ranker_score,
+                    gap_draws=gap,
+                    rolling_frequency=frequency,
+                    digit_sum=sum(int(digit) for digit in digits),
+                    pattern=pattern,
+                    reason=reason,
+                )
+            )
+        ranked_candidates[ranker_name] = tuple(candidates)
+
+    return NextDrawWatchlist(
+        latest_draw_date=latest_draw_date,
+        tentative_target_date=target_date,
+        rolling_window=rolling_window,
+        rolling_observations=len(recent_records),
+        heuristic=ranked_candidates["heuristic"],
+        statistical_ml=ranked_candidates["statistical_ml"],
+    )
+
+
+def ranker_top_k(
+    history_rows: Iterable[Mapping[str, object]],
+    target_date: date,
+    rolling_window: int = 100,
+    k: int = 10,
+) -> Dict[str, Tuple[str, ...]]:
+    """Return each ranker's top-K codes using only rows before target_date."""
+    if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
+        raise ValueError("rolling_window must be a positive integer.")
+    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= CODE_COUNT:
+        raise ValueError(f"k must be an integer between 1 and {CODE_COUNT}.")
+    if isinstance(target_date, datetime):
+        target_day = target_date.date()
+    elif isinstance(target_date, date):
+        target_day = target_date
+    else:
+        target_day = date.fromisoformat(str(target_date))
+
+    prior_records = [
+        record
+        for record in _ordered_records(history_rows)
+        if record[0] < target_day
+    ]
+    if not prior_records:
+        raise ValueError("At least one draw before target_date is required.")
+
+    state = _History()
+    for record in prior_records:
+        state.add(record, rolling_window)
+    ranked_scores = {
+        "heuristic": _probabilities(_heuristic_log_scores(state, target_day)),
+        "statistical_ml": _probabilities(_statistical_log_scores(state)),
+    }
+    return {
+        name: tuple(
+            f"{code:03d}"
+            for code in sorted(
+                range(CODE_COUNT),
+                key=lambda candidate: (-scores[candidate], candidate),
+            )[:k]
+        )
+        for name, scores in ranked_scores.items()
+    }
+
+
+def walk_forward_benchmark(
+    rows: Iterable[Mapping[str, object]],
+    min_history: int = 100,
+    rolling_window: int = 100,
+) -> BenchmarkReport:
+    """Evaluate every later draw using only strictly earlier chronological draws."""
+    if isinstance(min_history, bool) or not isinstance(min_history, int) or min_history < 1:
+        raise ValueError("min_history must be a positive integer.")
+    if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
+        raise ValueError("rolling_window must be a positive integer.")
+    records = _ordered_records(rows)
+    if len(records) <= min_history:
+        raise ValueError(
+            f"Need more than {min_history} draws; found {len(records)}."
+        )
+
+    state = _History()
+    for record in records[:min_history]:
+        state.add(record, rolling_window)
+
+    observations = len(records) - min_history
+    hits: Dict[str, Dict[int, int]] = {
+        name: {k: 0 for k in TOP_K_VALUES} for name in MODEL_NAMES[1:]
+    }
+    log_loss = {name: 0.0 for name in MODEL_NAMES[1:]}
+    brier_score = {name: 0.0 for name in MODEL_NAMES[1:]}
+    audit_rows: List[AuditRow] = []
+
+    for target_date, target_code in records[min_history:]:
+        distributions = {
+            "heuristic": _probabilities(
+                _heuristic_log_scores(state, target_date)
+            ),
+            "statistical_ml": _probabilities(_statistical_log_scores(state)),
+        }
+        ranked_codes: Dict[str, List[int]] = {}
+        for name, probabilities in distributions.items():
+            ranked = sorted(
+                range(CODE_COUNT),
+                key=lambda code: (-probabilities[code], code),
+            )
+            ranked_codes[name] = ranked
+            target_rank = ranked.index(target_code)
+            for k in TOP_K_VALUES:
+                hits[name][k] += int(target_rank < k)
+            actual_probability = probabilities[target_code]
+            log_loss[name] -= math.log(actual_probability)
+            brier_score[name] += (
+                sum(probability * probability for probability in probabilities)
+                - 2 * actual_probability
+                + 1
+            )
+        heuristic_rank = ranked_codes["heuristic"].index(target_code) + 1
+        ml_rank = ranked_codes["statistical_ml"].index(target_code) + 1
+        audit_rows.append(
+            AuditRow(
+                draw_date=target_date,
+                actual_3up=f"{target_code:03d}",
+                heuristic_rank=heuristic_rank,
+                heuristic_hit_k={
+                    k: heuristic_rank <= k for k in TOP_K_VALUES
+                },
+                ml_rank=ml_rank,
+                ml_hit_k={k: ml_rank <= k for k in TOP_K_VALUES},
+                heuristic_top_10=tuple(
+                    f"{code:03d}" for code in ranked_codes["heuristic"][:10]
+                ),
+                ml_top_10=tuple(
+                    f"{code:03d}" for code in ranked_codes["statistical_ml"][:10]
+                ),
+            )
+        )
+        state.add((target_date, target_code), rolling_window)
+
+    results: Dict[str, ModelMetrics] = {}
+    uniform_log_loss = math.log(CODE_COUNT)
+    uniform_brier = 1 - 1 / CODE_COUNT
+    results["uniform_random"] = ModelMetrics(
+        hit_rates={k: k / CODE_COUNT for k in TOP_K_VALUES},
+        log_loss=uniform_log_loss,
+        brier_score=uniform_brier,
+        z_scores={k: 0.0 for k in TOP_K_VALUES},
+        p_values={k: 1.0 for k in TOP_K_VALUES},
+    )
+    for name in MODEL_NAMES[1:]:
+        rates = {k: hits[name][k] / observations for k in TOP_K_VALUES}
+        z_scores: Dict[int, float] = {}
+        p_values: Dict[int, float] = {}
+        for k in TOP_K_VALUES:
+            chance = k / CODE_COUNT
+            standard_deviation = math.sqrt(
+                observations * chance * (1 - chance)
+            )
+            z_score = (hits[name][k] - observations * chance) / standard_deviation
+            z_scores[k] = z_score
+            p_values[k] = math.erfc(abs(z_score) / math.sqrt(2))
+        results[name] = ModelMetrics(
+            hit_rates=rates,
+            log_loss=log_loss[name] / observations,
+            brier_score=brier_score[name] / observations,
+            z_scores=z_scores,
+            p_values=p_values,
+        )
+
+    return BenchmarkReport(
+        observations=observations,
+        min_history=min_history,
+        first_test_date=records[min_history][0],
+        last_test_date=records[-1][0],
+        results=results,
+        audit_rows=tuple(audit_rows),
+    )
+
+
+def subperiod_drift_check(
+    rows: Iterable[Mapping[str, object]],
+    min_history: int = 100,
+    rolling_window: int = 100,
+    period_years: int = 5,
+) -> Tuple[PeriodDriftRow, ...]:
+    """Evaluate prior-only Hit@10 and calibration metrics in calendar buckets."""
+    if isinstance(min_history, bool) or not isinstance(min_history, int) or min_history < 1:
+        raise ValueError("min_history must be a positive integer.")
+    if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
+        raise ValueError("rolling_window must be a positive integer.")
+    if isinstance(period_years, bool) or not isinstance(period_years, int) or period_years < 1:
+        raise ValueError("period_years must be a positive integer.")
+
+    records = _ordered_records(rows)
+    if not records:
+        raise ValueError("At least one historical draw is required.")
+
+    first_year = records[0][0].year
+    last_year = records[-1][0].year
+    period_bounds: List[Tuple[int, int]] = []
+    period_start = first_year
+    while period_start <= last_year:
+        period_end = min(period_start + period_years - 1, last_year)
+        if period_years > 1 and period_end == last_year - 1:
+            period_end = last_year
+        period_bounds.append((period_start, period_end))
+        period_start = period_end + 1
+
+    period_data: Dict[int, Dict[str, float]] = {
+        start_year: {
+            "observations": 0,
+            "heuristic_hits": 0,
+            "ml_hits": 0,
+            "heuristic_log_loss": 0.0,
+            "statistical_ml_log_loss": 0.0,
+            "heuristic_brier": 0.0,
+            "statistical_ml_brier": 0.0,
+        }
+        for start_year, _ in period_bounds
+    }
+    year_to_period = {
+        year: start_year
+        for start_year, end_year in period_bounds
+        for year in range(start_year, end_year + 1)
+    }
+
+    state = _History()
+    initial_count = min(min_history, len(records))
+    for record in records[:initial_count]:
+        state.add(record, rolling_window)
+
+    for target_date, target_code in records[initial_count:]:
+        probabilities = {
+            "heuristic": _probabilities(
+                _heuristic_log_scores(state, target_date)
+            ),
+            "statistical_ml": _probabilities(_statistical_log_scores(state)),
+        }
+        target_ranks = {
+            name: sorted(
+                range(CODE_COUNT),
+                key=lambda code: (-model_probabilities[code], code),
+            ).index(target_code)
+            + 1
+            for name, model_probabilities in probabilities.items()
+        }
+        target_period = period_data[year_to_period[target_date.year]]
+        target_period["observations"] += 1
+        target_period["heuristic_hits"] += int(target_ranks["heuristic"] <= 10)
+        target_period["ml_hits"] += int(target_ranks["statistical_ml"] <= 10)
+        for name in ("heuristic", "statistical_ml"):
+            probability = probabilities[name][target_code]
+            metric_name = "heuristic" if name == "heuristic" else "statistical_ml"
+            target_period[f"{metric_name}_log_loss"] += -math.log(probability)
+            target_period[f"{name}_brier"] += (
+                sum(value * value for value in probabilities[name])
+                - 2 * probability
+                + 1
+            )
+        state.add((target_date, target_code), rolling_window)
+
+    drift_rows: List[PeriodDriftRow] = []
+    for start_year, end_year in period_bounds:
+        data = period_data[start_year]
+        observations = int(data["observations"])
+        if observations:
+            heuristic_hit_10 = data["heuristic_hits"] / observations
+            ml_hit_10 = data["ml_hits"] / observations
+            heuristic_log_loss = data["heuristic_log_loss"] / observations
+            ml_log_loss = data["statistical_ml_log_loss"] / observations
+            heuristic_brier = data["heuristic_brier"] / observations
+            ml_brier = data["statistical_ml_brier"] / observations
+        else:
+            heuristic_hit_10 = None
+            ml_hit_10 = None
+            heuristic_log_loss = None
+            ml_log_loss = None
+            heuristic_brier = None
+            ml_brier = None
+        drift_rows.append(
+            PeriodDriftRow(
+                period_label=f"{start_year}–{end_year}",
+                start_date=date(start_year, 1, 1),
+                end_date=date(end_year, 12, 31),
+                observations=observations,
+                heuristic_hit_10=heuristic_hit_10,
+                ml_hit_10=ml_hit_10,
+                expected_hit_10=10 / CODE_COUNT,
+                heuristic_log_loss=heuristic_log_loss,
+                ml_log_loss=ml_log_loss,
+                heuristic_brier=heuristic_brier,
+                ml_brier=ml_brier,
+                status=(
+                    "evaluated"
+                    if observations >= MIN_SUBPERIOD_OBSERVATIONS
+                    else "insufficient_data"
+                ),
+            )
+        )
+    return tuple(drift_rows)
+
+
+def format_report(report: BenchmarkReport) -> str:
+    lines = [
+        "EXPERIMENTAL 3UP WALK-FORWARD BENCHMARK",
+        "Historical ranking test only; not a prediction or gambling advice.",
+        (
+            f"Evaluated {report.observations} draws "
+            f"({report.first_test_date} through {report.last_test_date}); "
+            f"each score used only earlier draws after an initial "
+            f"{report.min_history}-draw history."
+        ),
+        (
+            "Rankers: uniform random reference; heuristic using prior code "
+            "frequency, rolling digit counts, lagged code, month and day; "
+            "smoothed empirical lag-1 transitions plus positional digit classes."
+        ),
+        (
+            "Hit@K | Log-loss (lower is better) | Multiclass Brier "
+            "(lower is better; uniform = 0.999)"
+        ),
+    ]
+    for k in TOP_K_VALUES:
+        lines.append(f"\nK={k} (uniform expected Hit@K: {100 * k / CODE_COUNT:.2f}%)")
+        for name in MODEL_NAMES:
+            metrics = report.results[name]
+            if name == "uniform_random":
+                note = "reference"
+            elif abs(metrics.z_scores[k]) <= 1.96:
+                note = (
+                    "inconclusive: within approx. 95% random variance "
+                    f"(two-sided p≈{metrics.p_values[k]:.3f})"
+                )
+            else:
+                note = (
+                    "nominal deviation from chance "
+                    f"(approx. two-sided p≈{metrics.p_values[k]:.3f})"
+                )
+            lines.append(
+                f"  {name}: {100 * metrics.hit_rates[k]:.2f}% | "
+                f"{metrics.log_loss:.4f} | {metrics.brier_score:.4f} | {note}"
+            )
+
+    nominal_signal = any(
+        report.results[name].p_values[k] < 0.05
+        for name in MODEL_NAMES[1:]
+        for k in TOP_K_VALUES
+    )
+    if nominal_signal:
+        conclusion = (
+            "Conclusion: at least one result departs nominally from the uniform "
+            "hit-rate expectation; this is exploratory, uncorrected for multiple "
+            "comparisons, and requires independent validation."
+        )
+    else:
+        conclusion = (
+            "Conclusion: no tested ranker shows a nominal hit-rate departure "
+            "from chance; results are inconclusive and do not support a claim "
+            "of useful predictability."
+        )
+    lines.extend(
+        [
+            "",
+            conclusion,
+            (
+                "The p-value is a normal approximation to a binomial sanity check "
+                "assuming independent trials; it is not a formal guarantee. "
+                "Log-loss and Brier scores are walk-forward evaluation summaries, "
+                "not evidence of future performance."
+            ),
+        ]
+    )
+    return "\n".join(lines)
+
+
+def format_coverage_report(report: CoverageReport) -> str:
+    if report.min_date is None or report.max_date is None:
+        date_span = "no parseable dates"
+    else:
+        date_span = f"{report.min_date} through {report.max_date}"
+    lines = [
+        "DRAW COVERAGE CHECK (ADVISORY)",
+        f"Rows: {report.total_rows} | Date span: {date_span}",
+        (
+            f"Duplicate dates: {report.duplicate_count} | "
+            f"Gap windows (>20 days): {len(report.gaps)} | "
+            f"Estimated missing 1st/16th slots: {report.missing_slot_estimate}"
+        ),
+        (
+            "Long gaps and standard-slot estimates are review signals only; "
+            "Thai GLO holiday shifts are not proof of missing imports."
+        ),
+    ]
+    for gap in report.gaps:
+        lines.append(
+            f"  {gap.prev_date} → {gap.next_date}: {gap.gap_days} days, "
+            f"{gap.expected_missing_slots} estimated slot(s), {gap.severity}"
+        )
+    if report.date_anomalies:
+        lines.append("Date notes:")
+        lines.extend(f"  - {note}" for note in report.date_anomalies[:6])
+        if len(report.date_anomalies) > 6:
+            lines.append(
+                f"  - {len(report.date_anomalies) - 6} additional note(s) omitted."
+            )
+    return "\n".join(lines)
+
+
+def format_drift_report(rows: Sequence[PeriodDriftRow]) -> str:
+    lines = [
+        "EXPLORATORY SUB-PERIOD DRIFT CHECK",
+        (
+            "Each held-out draw was scored using only strictly earlier draws. "
+            f"Fewer than {MIN_SUBPERIOD_OBSERVATIONS} held-out draws is "
+            "marked insufficient_data."
+        ),
+        (
+            "Period | Draws | Heuristic Hit@10 | ML Hit@10 | Expected | "
+            "H Log-loss | ML Log-loss | H Brier | ML Brier | Status"
+        ),
+    ]
+    for row in rows:
+        def display_rate(value: Optional[float]) -> str:
+            return "—" if value is None else f"{100 * value:.2f}%"
+
+        def display_metric(value: Optional[float]) -> str:
+            return "—" if value is None else f"{value:.4f}"
+
+        lines.append(
+            f"{row.period_label} | {row.observations} | "
+            f"{display_rate(row.heuristic_hit_10)} | "
+            f"{display_rate(row.ml_hit_10)} | "
+            f"{100 * row.expected_hit_10:.2f}% | "
+            f"{display_metric(row.heuristic_log_loss)} | "
+            f"{display_metric(row.ml_log_loss)} | "
+            f"{display_metric(row.heuristic_brier)} | "
+            f"{display_metric(row.ml_brier)} | {row.status}"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Experimentally evaluate historical 3UP ranking methods with "
+            "expanding-window walk-forward testing."
+        )
+    )
+    parser.add_argument(
+        "--min-history",
+        type=int,
+        default=100,
+        help="number of initial chronological draws before testing (default: 100)",
+    )
+    parser.add_argument(
+        "--rolling-window",
+        type=int,
+        default=100,
+        help="prior draws used for rolling digit statistics (default: 100)",
+    )
+    parser.add_argument(
+        "--check-coverage",
+        action="store_true",
+        help="print an advisory date coverage and missing-slot summary",
+    )
+    parser.add_argument(
+        "--drift-years",
+        type=int,
+        default=5,
+        help="calendar years per sub-period drift bucket (default: 5)",
+    )
+    arguments = parser.parse_args(argv)
+    if arguments.drift_years < 1:
+        parser.error("--drift-years must be a positive integer.")
+    rows = LotteryRepository().fetch_benchmark_records()
+    if arguments.check_coverage:
+        print(format_coverage_report(scan_draw_coverage(rows)))
+    report = walk_forward_benchmark(
+        rows,
+        min_history=arguments.min_history,
+        rolling_window=arguments.rolling_window,
+    )
+    print(format_report(report))
+    print(
+        format_drift_report(
+            subperiod_drift_check(
+                rows,
+                min_history=arguments.min_history,
+                rolling_window=arguments.rolling_window,
+                period_years=arguments.drift_years,
+            )
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

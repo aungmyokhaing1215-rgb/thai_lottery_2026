@@ -1,0 +1,1157 @@
+"""Walk-forward benchmark controls, run history, audit and report views."""
+
+import csv
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHeaderView,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from services.ml_benchmark import (
+    CODE_COUNT,
+    MODEL_NAMES,
+    TOP_K_VALUES,
+    AuditRow,
+    BenchmarkReport,
+    CoverageGap,
+    CoverageReport,
+    NextDrawWatchlist,
+    PeriodDriftRow,
+    WatchlistCandidate,
+)
+
+
+@dataclass(frozen=True)
+class _StoredRun:
+    run_number: int
+    params_key: Tuple[int, int]
+    report: BenchmarkReport
+    formatted_text: str
+    coverage_report: Optional[CoverageReport] = None
+    drift_rows: Tuple[PeriodDriftRow, ...] = ()
+
+
+class BenchmarkTab(QWidget):
+    run_requested = Signal(int, int)
+    clear_history_requested = Signal()
+
+    DISCLAIMER = (
+        "Experimental historical ranking test only — not a prediction or "
+        "gambling advice."
+    )
+    COMPARISON_COLUMNS = [
+        "K",
+        "Ranker",
+        "Hit@K (%)",
+        "Expected (%)",
+        "Δ vs Random",
+        "Log-loss",
+        "Brier",
+        "Z-score",
+        "p-value",
+        "Status",
+    ]
+    RUN_COLUMNS = [
+        "#",
+        "Min History",
+        "Window",
+        "Draws",
+        "H@10",
+        "ML@10",
+        "H@50",
+        "ML@50",
+        "H Log-loss",
+        "ML Log-loss",
+        "Conclusion",
+    ]
+    AUDIT_COLUMNS = [
+        "Draw Date",
+        "Actual 3UP",
+        "Heuristic Rank",
+        "Hit@K (H)",
+        "ML Rank",
+        "Hit@K (ML)",
+        "Heuristic Top-10 Preview",
+        "ML Top-10 Preview",
+    ]
+    WATCHLIST_COLUMNS = [
+        "Rank",
+        "3UP",
+        "Ranker Score",
+        "Gap (draws)",
+        "Rolling Freq",
+        "Digit Sum",
+        "Pattern",
+        "Reason",
+    ]
+    COVERAGE_COLUMNS = [
+        "Previous Draw",
+        "Next Draw",
+        "Gap (Days)",
+        "Est. Missing Slots",
+        "Severity",
+    ]
+    DRIFT_COLUMNS = [
+        "Period",
+        "Date Range",
+        "Draws",
+        "Heuristic Hit@10 (%)",
+        "ML Hit@10 (%)",
+        "Expected Hit@10 (%)",
+        "Heuristic Log-loss",
+        "ML Log-loss",
+        "Heuristic Brier",
+        "ML Brier",
+        "Status",
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._runs: List[_StoredRun] = []
+        self._current_run: Optional[_StoredRun] = None
+        self._visible_audit_rows: List[Tuple[int, AuditRow]] = []
+        self._watchlist: Optional[NextDrawWatchlist] = None
+        self._coverage_report: Optional[CoverageReport] = None
+        self._drift_rows: Tuple[PeriodDriftRow, ...] = ()
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 22, 26, 20)
+        layout.setSpacing(14)
+
+        disclaimer = QFrame()
+        disclaimer.setObjectName("disclaimerBanner")
+        disclaimer_layout = QHBoxLayout(disclaimer)
+        disclaimer_layout.setContentsMargins(16, 11, 16, 11)
+        self.disclaimer_label = QLabel(self.DISCLAIMER)
+        self.disclaimer_label.setObjectName("disclaimerText")
+        self.disclaimer_label.setWordWrap(True)
+        disclaimer_layout.addWidget(self.disclaimer_label)
+        layout.addWidget(disclaimer)
+
+        controls = QFrame()
+        controls.setObjectName("panel")
+        controls_layout = QHBoxLayout(controls)
+        controls_layout.setContentsMargins(16, 12, 16, 12)
+        controls_layout.setSpacing(10)
+
+        self.min_history = QSpinBox()
+        self.min_history.setRange(10, 5000)
+        self.min_history.setValue(100)
+        self.rolling_window = QSpinBox()
+        self.rolling_window.setRange(10, 5000)
+        self.rolling_window.setValue(100)
+        self.audit_k = QComboBox()
+        for k in TOP_K_VALUES:
+            self.audit_k.addItem(str(k), k)
+        controls_layout.addWidget(QLabel("Min history"))
+        controls_layout.addWidget(self.min_history)
+        controls_layout.addWidget(QLabel("Rolling window"))
+        controls_layout.addWidget(self.rolling_window)
+        controls_layout.addWidget(QLabel("Audit K"))
+        controls_layout.addWidget(self.audit_k)
+        self.auto_run = QCheckBox("Auto-run on parameter change")
+        controls_layout.addWidget(self.auto_run)
+        controls_layout.addStretch(1)
+
+        self.run_button = QPushButton("Run Benchmark")
+        self.run_button.setObjectName("primaryButton")
+        self.run_button.clicked.connect(self._request_run)
+        self.clear_button = QPushButton("Clear History")
+        self.clear_button.clicked.connect(self.clear_history)
+        self.export_button = QPushButton("Export Report (.txt)")
+        self.export_button.clicked.connect(self.export_report)
+        self.export_button.setEnabled(False)
+        controls_layout.addWidget(self.run_button)
+        controls_layout.addWidget(self.clear_button)
+        controls_layout.addWidget(self.export_button)
+        layout.addWidget(controls)
+
+        self.auto_run_timer = QTimer(self)
+        self.auto_run_timer.setSingleShot(True)
+        self.auto_run_timer.setInterval(400)
+        self.auto_run_timer.timeout.connect(self._request_run)
+        self.min_history.valueChanged.connect(self._schedule_auto_run)
+        self.rolling_window.valueChanged.connect(self._schedule_auto_run)
+        self.audit_k.currentIndexChanged.connect(self._audit_k_changed)
+
+        kpi_row = QHBoxLayout()
+        self.evaluated_kpi = self._kpi_card("EVALUATED DRAWS", "—")
+        self.date_range_kpi = self._kpi_card("DATE RANGE", "—")
+        self.date_range_kpi.value_label.setObjectName("dateRangeValue")
+        self.date_range_kpi.value_label.setWordWrap(False)
+        self.date_range_kpi.layout().setContentsMargins(8, 8, 8, 8)
+        self.heuristic_kpi = self._kpi_card("HEURISTIC BEST HIT@K", "—")
+        self.ml_kpi = self._kpi_card("ML BEST HIT@K", "—")
+        self.conclusion_kpi = self._kpi_card("CONCLUSION", "NOT RUN")
+        self.conclusion_kpi.value_label.setObjectName("conclusionBadge")
+        self.conclusion_kpi.value_label.setProperty("state", "unknown")
+        self.conclusion_kpi.value_label.setToolTip(
+            "Nominal p-values are not corrected for multiple comparisons; "
+            "results are exploratory, not predictive."
+        )
+        for card in (
+            self.evaluated_kpi,
+            self.date_range_kpi,
+            self.heuristic_kpi,
+            self.ml_kpi,
+            self.conclusion_kpi,
+        ):
+            kpi_row.addWidget(card, 1)
+        layout.addLayout(kpi_row)
+
+        self.views = QTabWidget()
+        self._build_comparison_view()
+        self._build_run_history_view()
+        self._build_audit_view()
+        self._build_report_view()
+        self._build_coverage_view()
+        self._build_drift_view()
+        self._build_watchlist_view()
+        layout.addWidget(self.views, 1)
+
+    def _build_comparison_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        self.comparison_table = self._new_table(
+            self.COMPARISON_COLUMNS,
+            row_count=len(TOP_K_VALUES) * len(MODEL_NAMES),
+            object_name="benchmarkTable",
+        )
+        self._set_column_widths(
+            self.comparison_table,
+            (60, 200, 105, 110, 110, 100, 95, 95, 95, 155),
+            fixed_columns=(1,),
+        )
+        page_layout.addWidget(self.comparison_table)
+        self.views.addTab(page, "Comparison")
+
+    def _build_run_history_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        self.run_history_table = self._new_table(
+            self.RUN_COLUMNS,
+            row_count=0,
+            object_name="runHistoryTable",
+        )
+        self.run_history_table.cellClicked.connect(self._load_run_row)
+        page_layout.addWidget(self.run_history_table)
+        self.views.addTab(page, "Parameter Runs")
+
+    def _build_audit_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        filters = QHBoxLayout()
+        self.audit_filter = QLineEdit()
+        self.audit_filter.setPlaceholderText("Filter Draw Date or 3UP")
+        self.audit_hits_only = QCheckBox("Hits only")
+        self.audit_summary = QLabel("Run a benchmark to inspect historical draws.")
+        self.audit_summary.setObjectName("muted")
+        filters.addWidget(self.audit_filter, 1)
+        filters.addWidget(self.audit_hits_only)
+        page_layout.addLayout(filters)
+        page_layout.addWidget(self.audit_summary)
+        self.audit_table = self._new_table(
+            self.AUDIT_COLUMNS,
+            row_count=0,
+            object_name="auditTable",
+        )
+        self._set_column_widths(
+            self.audit_table,
+            (110, 100, 150, 95, 110, 95, 550, 550),
+            fixed_columns=(2, 6, 7),
+        )
+        self.audit_table.cellDoubleClicked.connect(self._show_audit_detail)
+        page_layout.addWidget(self.audit_table)
+        self.audit_filter.textChanged.connect(self._populate_audit_table)
+        self.audit_hits_only.toggled.connect(self._populate_audit_table)
+        self.views.addTab(page, "Actual vs. Ranker Audit (အရင်ထွက်ခဲ့တာတွေ မှန်/မှား စစ်ဆေးရန်)")
+
+    def _build_report_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        toolbar = QHBoxLayout()
+        report_label = QLabel("RAW REPORT")
+        report_label.setObjectName("sectionLabel")
+        self.status_label = QLabel("No benchmark run yet")
+        self.status_label.setObjectName("muted")
+        toolbar.addWidget(report_label)
+        toolbar.addStretch(1)
+        toolbar.addWidget(self.status_label)
+        self.export_audit_button = QPushButton("Export Audit CSV")
+        self.export_audit_button.clicked.connect(self.export_audit_csv)
+        self.export_audit_button.setEnabled(False)
+        toolbar.addWidget(self.export_audit_button)
+        page_layout.addLayout(toolbar)
+        self.report_console = QPlainTextEdit()
+        self.report_console.setObjectName("benchmarkConsole")
+        self.report_console.setReadOnly(True)
+        self.report_console.setFont(QFont("Consolas", 10))
+        self.report_console.setPlaceholderText(
+            "Run the benchmark to display its formatted report."
+        )
+        page_layout.addWidget(self.report_console)
+        self.views.addTab(page, "Raw Report")
+
+    def _build_coverage_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        kpi_row = QHBoxLayout()
+        self.coverage_rows_kpi = self._kpi_card("TOTAL ROWS", "—")
+        self.coverage_span_kpi = self._kpi_card("DATE SPAN", "—")
+        self.coverage_span_kpi.value_label.setObjectName("dateRangeValue")
+        self.coverage_span_kpi.value_label.setWordWrap(False)
+        self.coverage_gaps_kpi = self._kpi_card("GAP WINDOWS", "—")
+        self.coverage_missing_kpi = self._kpi_card("EST. MISSING SLOTS", "—")
+        for card in (
+            self.coverage_rows_kpi,
+            self.coverage_span_kpi,
+            self.coverage_gaps_kpi,
+            self.coverage_missing_kpi,
+        ):
+            kpi_row.addWidget(card, 1)
+        page_layout.addLayout(kpi_row)
+
+        self.coverage_note = QLabel(
+            "Intervals over 20 days and estimated 1st/16th slots are advisory "
+            "review signals. Thai GLO holiday shifts (including Dec 30, Jan 1, "
+            "May 2 and Dec 17) are not necessarily missing imports."
+        )
+        self.coverage_note.setObjectName("coverageNote")
+        self.coverage_note.setWordWrap(True)
+        page_layout.addWidget(self.coverage_note)
+        self.coverage_anomalies = QLabel(
+            "Run a benchmark to scan date anomalies."
+        )
+        self.coverage_anomalies.setObjectName("muted")
+        self.coverage_anomalies.setWordWrap(True)
+        page_layout.addWidget(self.coverage_anomalies)
+
+        self.coverage_table = self._new_table(
+            self.COVERAGE_COLUMNS,
+            row_count=0,
+            object_name="coverageTable",
+        )
+        self._set_column_widths(
+            self.coverage_table,
+            (140, 140, 110, 170, 120),
+            fixed_columns=(0, 1, 2, 3, 4),
+        )
+        page_layout.addWidget(self.coverage_table, 1)
+        self.views.addTab(page, "Coverage & Gaps")
+
+    def _build_drift_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        self.drift_note = QLabel(
+            "Each held-out draw is scored using only strictly earlier draws. "
+            "Periods with fewer than 10 held-out draws are marked insufficient_data; "
+            "all estimates are exploratory."
+        )
+        self.drift_note.setObjectName("coverageNote")
+        self.drift_note.setWordWrap(True)
+        page_layout.addWidget(self.drift_note)
+        self.drift_status_label = QLabel(
+            "Run a benchmark to calculate sub-period metrics."
+        )
+        self.drift_status_label.setObjectName("muted")
+        page_layout.addWidget(self.drift_status_label)
+        self.drift_table = self._new_table(
+            self.DRIFT_COLUMNS,
+            row_count=0,
+            object_name="driftTable",
+        )
+        self._set_column_widths(
+            self.drift_table,
+            (115, 230, 85, 165, 145, 165, 155, 140, 135, 120, 175),
+            fixed_columns=tuple(range(len(self.DRIFT_COLUMNS))),
+        )
+        page_layout.addWidget(self.drift_table, 1)
+        self.views.addTab(page, "Sub-Period Drift")
+
+    def _build_watchlist_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        card = QFrame()
+        card.setObjectName("panel")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 13, 16, 13)
+        card_layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        title = QLabel("Next-Draw Candidate Watchlist (Desk-Research)")
+        title.setObjectName("sectionLabel")
+        header.addWidget(title)
+        header.addStretch(1)
+        self.watchlist_latest_label = QLabel("Latest recorded draw: —")
+        self.watchlist_latest_label.setObjectName("muted")
+        header.addWidget(self.watchlist_latest_label)
+        card_layout.addLayout(header)
+
+        self.watchlist_target_label = QLabel(
+            "Tentative next draw date; verify official GLO schedule: —"
+        )
+        self.watchlist_target_label.setObjectName("muted")
+        card_layout.addWidget(self.watchlist_target_label)
+        refresh_hint = QLabel(
+            "Run Benchmark to refresh this list from the latest stored MySQL history."
+        )
+        refresh_hint.setObjectName("muted")
+        card_layout.addWidget(refresh_hint)
+        self.watchlist_warning = QLabel(
+            "Historical heuristic only — benchmark is currently INCONCLUSIVE "
+            "vs. uniform random."
+        )
+        self.watchlist_warning.setObjectName("watchlistWarning")
+        self.watchlist_warning.setToolTip(
+            "Desk-research ranking from historical records only; not a prediction."
+        )
+        card_layout.addWidget(self.watchlist_warning)
+
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(QLabel("Top-K"))
+        self.watchlist_top_k = QComboBox()
+        for k in (10, 25, 50):
+            self.watchlist_top_k.addItem(str(k), k)
+        self.watchlist_top_k.currentIndexChanged.connect(
+            self._render_watchlist_tables
+        )
+        toolbar.addWidget(self.watchlist_top_k)
+        toolbar.addStretch(1)
+        self.copy_watchlist_button = QPushButton("Copy Watchlist")
+        self.copy_watchlist_button.clicked.connect(self.copy_watchlist)
+        self.copy_watchlist_button.setEnabled(False)
+        self.export_watchlist_button = QPushButton("Export Watchlist (.csv)")
+        self.export_watchlist_button.clicked.connect(self.export_watchlist_csv)
+        self.export_watchlist_button.setEnabled(False)
+        toolbar.addWidget(self.copy_watchlist_button)
+        toolbar.addWidget(self.export_watchlist_button)
+        card_layout.addLayout(toolbar)
+
+        self.watchlist_ranker_views = QTabWidget()
+        self.heuristic_watchlist_table = self._new_table(
+            self.WATCHLIST_COLUMNS,
+            row_count=0,
+            object_name="watchlistTable",
+        )
+        self.statistical_watchlist_table = self._new_table(
+            self.WATCHLIST_COLUMNS,
+            row_count=0,
+            object_name="watchlistTable",
+        )
+        widths = (70, 80, 120, 110, 125, 90, 120, 430)
+        self._set_column_widths(
+            self.heuristic_watchlist_table,
+            widths,
+            fixed_columns=(0, 1, 2, 3, 4, 5, 6),
+        )
+        self._set_column_widths(
+            self.statistical_watchlist_table,
+            widths,
+            fixed_columns=(0, 1, 2, 3, 4, 5, 6),
+        )
+        self.watchlist_ranker_views.addTab(
+            self.heuristic_watchlist_table,
+            "Heuristic",
+        )
+        self.watchlist_ranker_views.addTab(
+            self.statistical_watchlist_table,
+            "Statistical ML",
+        )
+        card_layout.addWidget(self.watchlist_ranker_views, 1)
+        page_layout.addWidget(card, 1)
+        self.views.addTab(page, "Next-Draw Watchlist")
+
+    @staticmethod
+    def _new_table(
+        columns: List[str],
+        row_count: int,
+        object_name: str,
+    ) -> QTableWidget:
+        table = QTableWidget(row_count, len(columns))
+        table.setObjectName(object_name)
+        table.setHorizontalHeaderLabels(columns)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setAlternatingRowColors(True)
+        table.verticalHeader().setVisible(False)
+        table.setSortingEnabled(False)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        header = table.horizontalHeader()
+        header.setMinimumSectionSize(80)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(False)
+        return table
+
+    @staticmethod
+    def _set_column_widths(
+        table: QTableWidget,
+        widths: Tuple[int, ...],
+        fixed_columns: Tuple[int, ...] = (),
+    ) -> None:
+        header = table.horizontalHeader()
+        for column in fixed_columns:
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+        for column, width in enumerate(widths):
+            table.setColumnWidth(column, width)
+
+    @staticmethod
+    def _kpi_card(title: str, value: str) -> QFrame:
+        card = QFrame()
+        card.setObjectName("kpiCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 10, 14, 10)
+        title_label = QLabel(title)
+        title_label.setObjectName("kpiTitle")
+        value_label = QLabel(value)
+        value_label.setObjectName("kpiValue")
+        value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        value_label.setWordWrap(True)
+        card_layout.addWidget(title_label)
+        card_layout.addWidget(value_label)
+        card.title_label = title_label
+        card.value_label = value_label
+        return card
+
+    def _schedule_auto_run(self) -> None:
+        if self.auto_run.isChecked():
+            self.auto_run_timer.start()
+
+    def _request_run(self) -> None:
+        self.auto_run_timer.stop()
+        self.run_requested.emit(
+            self.min_history.value(),
+            self.rolling_window.value(),
+        )
+
+    def set_running(self, running: bool) -> None:
+        self.run_button.setEnabled(not running)
+        self.run_button.setText("Running…" if running else "Run Benchmark")
+        self.status_label.setText("Benchmark running…" if running else "Ready")
+
+    def display_report(
+        self,
+        report: BenchmarkReport,
+        formatted_text: str,
+        params_key: Tuple[int, int],
+        coverage_report: Optional[CoverageReport] = None,
+        drift_rows: Tuple[PeriodDriftRow, ...] = (),
+    ) -> None:
+        stored_run = _StoredRun(
+            len(self._runs) + 1,
+            params_key,
+            report,
+            formatted_text,
+            coverage_report,
+            drift_rows,
+        )
+        self._runs.append(stored_run)
+        row = self.run_history_table.rowCount()
+        self.run_history_table.insertRow(row)
+        metrics_h = report.results["heuristic"]
+        metrics_ml = report.results["statistical_ml"]
+        conclusion = (
+            "NOMINAL DEVIATION"
+            if self._has_nominal_deviation(report)
+            else "INCONCLUSIVE"
+        )
+        values = (
+            str(len(self._runs)),
+            str(params_key[0]),
+            str(params_key[1]),
+            str(report.observations),
+            f"{100 * metrics_h.hit_rates[10]:.2f}",
+            f"{100 * metrics_ml.hit_rates[10]:.2f}",
+            f"{100 * metrics_h.hit_rates[50]:.2f}",
+            f"{100 * metrics_ml.hit_rates[50]:.2f}",
+            f"{metrics_h.log_loss:.4f}",
+            f"{metrics_ml.log_loss:.4f}",
+            conclusion,
+        )
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if column not in (0, 10):
+                item.setFont(QFont("Consolas", 9))
+            if column == 0:
+                item.setData(Qt.ItemDataRole.UserRole, len(self._runs) - 1)
+            self.run_history_table.setItem(row, column, item)
+        self.run_history_table.selectRow(row)
+        self._show_run(stored_run)
+
+    def display_analysis(
+        self,
+        coverage_report: CoverageReport,
+        drift_rows: Tuple[PeriodDriftRow, ...],
+    ) -> None:
+        self._coverage_report = coverage_report
+        self._drift_rows = drift_rows
+        self._render_coverage_report(coverage_report)
+        self._render_drift_rows(drift_rows)
+
+    def _render_coverage_report(self, report: CoverageReport) -> None:
+        self.coverage_rows_kpi.value_label.setText(f"{report.total_rows:,}")
+        if report.min_date is None or report.max_date is None:
+            date_span = "—"
+        else:
+            date_span = f"{report.min_date.isoformat()} → {report.max_date.isoformat()}"
+        self.coverage_span_kpi.value_label.setText(date_span)
+        self.coverage_gaps_kpi.value_label.setText(str(len(report.gaps)))
+        self.coverage_missing_kpi.value_label.setText(
+            str(report.missing_slot_estimate)
+        )
+        self.coverage_table.setRowCount(len(report.gaps))
+        for row_index, gap in enumerate(report.gaps):
+            values = (
+                gap.prev_date.isoformat(),
+                gap.next_date.isoformat(),
+                str(gap.gap_days),
+                str(gap.expected_missing_slots),
+                gap.severity,
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if column != 4:
+                    item.setFont(QFont("Consolas", 9))
+                if column == 4 and gap.severity == "high":
+                    item.setForeground(QColor("#fbbf24"))
+                self.coverage_table.setItem(row_index, column, item)
+
+        if report.date_anomalies:
+            notes = "\n".join(f"• {note}" for note in report.date_anomalies)
+        else:
+            notes = "No additional date anomalies detected."
+        if not report.gaps:
+            notes += "\nNo intervals over 20 days were detected."
+        self.coverage_anomalies.setText(notes)
+
+    def _render_drift_rows(
+        self,
+        drift_rows: Tuple[PeriodDriftRow, ...],
+    ) -> None:
+        self.drift_table.setRowCount(len(drift_rows))
+        for row_index, drift in enumerate(drift_rows):
+            if drift.observations:
+                date_range = (
+                    f"{drift.start_date.isoformat()} → "
+                    f"{drift.end_date.isoformat()}"
+                )
+            else:
+                date_range = (
+                    f"{drift.start_date.year}–{drift.end_date.year}"
+                )
+
+            def percentage(value: Optional[float]) -> str:
+                return "—" if value is None else f"{100 * value:.2f}"
+
+            def metric(value: Optional[float]) -> str:
+                return "—" if value is None else f"{value:.4f}"
+
+            values = (
+                drift.period_label,
+                date_range,
+                str(drift.observations),
+                percentage(drift.heuristic_hit_10),
+                percentage(drift.ml_hit_10),
+                f"{100 * drift.expected_hit_10:.2f}",
+                metric(drift.heuristic_log_loss),
+                metric(drift.ml_log_loss),
+                metric(drift.heuristic_brier),
+                metric(drift.ml_brier),
+                drift.status,
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if column not in (0, 1, 10):
+                    item.setFont(QFont("Consolas", 9))
+                if column == 10 and drift.status == "insufficient_data":
+                    item.setForeground(QColor("#fbbf24"))
+                self.drift_table.setItem(row_index, column, item)
+        self.drift_status_label.setText(
+            f"{len(drift_rows)} chronological period(s); "
+            "Hit@10 is compared with the uniform 1.00% reference."
+        )
+
+    def display_watchlist(self, watchlist: NextDrawWatchlist) -> None:
+        self._watchlist = watchlist
+        self.watchlist_latest_label.setText(
+            f"Latest recorded draw: {watchlist.latest_draw_date.isoformat()}"
+        )
+        self.watchlist_target_label.setText(
+            "Tentative next draw date; verify official GLO schedule: "
+            f"{watchlist.tentative_target_date.isoformat()}"
+        )
+        self._render_watchlist_tables()
+        self.copy_watchlist_button.setEnabled(True)
+        self.export_watchlist_button.setEnabled(True)
+
+    def _render_watchlist_tables(self) -> None:
+        if self._watchlist is None:
+            return
+        top_k = int(self.watchlist_top_k.currentData())
+        self._populate_watchlist_table(
+            self.heuristic_watchlist_table,
+            self._watchlist.heuristic[:top_k],
+        )
+        self._populate_watchlist_table(
+            self.statistical_watchlist_table,
+            self._watchlist.statistical_ml[:top_k],
+        )
+
+    def _populate_watchlist_table(
+        self,
+        table: QTableWidget,
+        candidates: Tuple[WatchlistCandidate, ...],
+    ) -> None:
+        table.setRowCount(len(candidates))
+        for row_index, candidate in enumerate(candidates):
+            values = self._watchlist_candidate_values(candidate)
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                    if column == 7
+                    else Qt.AlignmentFlag.AlignCenter
+                )
+                if column != 7:
+                    item.setFont(QFont("Consolas", 9))
+                item.setToolTip(value)
+                table.setItem(row_index, column, item)
+
+    def _watchlist_candidate_values(
+        self,
+        candidate: WatchlistCandidate,
+    ) -> Tuple[str, ...]:
+        if self._watchlist is None:
+            return ()
+        gap = "Not seen" if candidate.gap_draws is None else str(candidate.gap_draws)
+        return (
+            str(candidate.rank),
+            candidate.code,
+            f"{candidate.ranker_score:.4f}",
+            gap,
+            (
+                f"{candidate.rolling_frequency}/"
+                f"{self._watchlist.rolling_observations}"
+            ),
+            str(candidate.digit_sum),
+            candidate.pattern,
+            candidate.reason,
+        )
+
+    def copy_watchlist(self) -> None:
+        if self._watchlist is None:
+            return
+        top_k = int(self.watchlist_top_k.currentData())
+        lines = [
+            "Historical heuristic only — benchmark is currently INCONCLUSIVE "
+            "vs. uniform random.",
+            (
+                f"Latest draw: {self._watchlist.latest_draw_date.isoformat()} | "
+                "Tentative next draw date; verify official GLO schedule: "
+                f"{self._watchlist.tentative_target_date.isoformat()}"
+            ),
+        ]
+        for name, candidates in (
+            ("Heuristic", self._watchlist.heuristic),
+            ("Statistical ML", self._watchlist.statistical_ml),
+        ):
+            lines.append("")
+            lines.append(name)
+            lines.append("\t".join(self.WATCHLIST_COLUMNS))
+            lines.extend(
+                "\t".join(self._watchlist_candidate_values(candidate))
+                for candidate in candidates[:top_k]
+            )
+        QApplication.clipboard().setText("\n".join(lines))
+
+    def export_watchlist_csv(self) -> None:
+        if self._watchlist is None:
+            return
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export next-draw watchlist",
+            "thai_3up_next_draw_watchlist.csv",
+            "CSV files (*.csv)",
+        )
+        if not filepath:
+            return
+        fields = (
+            "Latest Draw Date",
+            "Tentative Target Date",
+            "Rolling Window",
+            "Notice",
+            "Ranker",
+            *self.WATCHLIST_COLUMNS,
+        )
+        top_k = int(self.watchlist_top_k.currentData())
+        notice = (
+            "Historical heuristic only — benchmark is currently INCONCLUSIVE "
+            "vs. uniform random."
+        )
+        try:
+            with Path(filepath).open("w", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                for name, candidates in (
+                    ("Heuristic", self._watchlist.heuristic),
+                    ("Statistical ML", self._watchlist.statistical_ml),
+                ):
+                    for candidate in candidates[:top_k]:
+                        writer.writerow(
+                            dict(
+                                zip(
+                                    fields,
+                                    (
+                                        self._watchlist.latest_draw_date.isoformat(),
+                                        self._watchlist.tentative_target_date.isoformat(),
+                                        self._watchlist.rolling_window,
+                                        notice,
+                                        name,
+                                        *self._watchlist_candidate_values(candidate),
+                                    ),
+                                )
+                            )
+                        )
+        except OSError as error:
+            QMessageBox.critical(self, "Watchlist export failed", str(error))
+
+    def _load_run_row(self, row: int) -> None:
+        item = self.run_history_table.item(row, 0)
+        if item is None:
+            return
+        run_index = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(run_index, int) and 0 <= run_index < len(self._runs):
+            self._show_run(self._runs[run_index])
+
+    def _show_run(self, run: _StoredRun) -> None:
+        self._current_run = run
+        report = run.report
+        if run.coverage_report is not None:
+            self.display_analysis(run.coverage_report, run.drift_rows)
+        self._render_comparison(report)
+        self._render_audit(report)
+        self.report_console.setPlainText(run.formatted_text)
+        self.evaluated_kpi.value_label.setText(f"{report.observations:,}")
+        self.date_range_kpi.value_label.setText(
+            f"{report.first_test_date.isoformat()} → {report.last_test_date.isoformat()}"
+        )
+        self._update_selected_k_kpis()
+        self._set_conclusion(report)
+        self.export_button.setEnabled(True)
+        self.export_audit_button.setEnabled(bool(report.audit_rows))
+        self.status_label.setText(
+            f"Showing run #{run.run_number} "
+            f"(min history {run.params_key[0]}, window {run.params_key[1]})"
+        )
+
+    @staticmethod
+    def _has_nominal_deviation(report: BenchmarkReport) -> bool:
+        return any(
+            report.results[model_name].p_values[k] < 0.05
+            for model_name in MODEL_NAMES[1:]
+            for k in TOP_K_VALUES
+        )
+
+    def _set_conclusion(self, report: BenchmarkReport) -> None:
+        nominal = self._has_nominal_deviation(report)
+        self.conclusion_kpi.value_label.setText(
+            "NOMINAL DEVIATION" if nominal else "INCONCLUSIVE"
+        )
+        self.conclusion_kpi.value_label.setProperty(
+            "state",
+            "nominal" if nominal else "inconclusive",
+        )
+        self.conclusion_kpi.value_label.style().unpolish(
+            self.conclusion_kpi.value_label
+        )
+        self.conclusion_kpi.value_label.style().polish(
+            self.conclusion_kpi.value_label
+        )
+
+    def _render_comparison(self, report: BenchmarkReport) -> None:
+        row = 0
+        for k in TOP_K_VALUES:
+            expected = 100 * k / CODE_COUNT
+            for model_name in MODEL_NAMES:
+                metrics = report.results[model_name]
+                hit = 100 * metrics.hit_rates[k]
+                delta = hit - expected
+                if model_name == "uniform_random":
+                    status = "UNIFORM REFERENCE"
+                elif metrics.p_values[k] < 0.05:
+                    status = "NOMINAL DEVIATION"
+                else:
+                    status = "INCONCLUSIVE"
+                values = (
+                    str(k),
+                    model_name,
+                    f"{hit:.2f}",
+                    f"{expected:.2f}",
+                    f"{delta:+.2f}",
+                    f"{metrics.log_loss:.4f}",
+                    f"{metrics.brier_score:.4f}",
+                    f"{metrics.z_scores[k]:.3f}",
+                    f"{metrics.p_values[k]:.4f}",
+                    status,
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                        if column in (1, 9)
+                        else Qt.AlignmentFlag.AlignCenter
+                    )
+                    if column not in (1, 9):
+                        item.setFont(QFont("Consolas", 9))
+                    if delta > 0 and model_name != "uniform_random" and column in (2, 4):
+                        item.setBackground(QColor("#15352f"))
+                        item.setToolTip(
+                            "Above the uniform reference in this historical sample "
+                            "only; this does not imply predictive power."
+                        )
+                    self.comparison_table.setItem(row, column, item)
+                row += 1
+
+    def _audit_k_changed(self) -> None:
+        if self._current_run is not None:
+            self._update_selected_k_kpis()
+            self._render_audit(self._current_run.report)
+
+    def _selected_k(self) -> int:
+        return int(self.audit_k.currentData())
+
+    def _update_selected_k_kpis(self) -> None:
+        if self._current_run is None:
+            return
+        k = self._selected_k()
+        self.heuristic_kpi.title_label.setText(f"HEURISTIC BEST HIT@{k}")
+        self.ml_kpi.title_label.setText(f"ML BEST HIT@{k}")
+        self.heuristic_kpi.value_label.setText(
+            f"{100 * self._current_run.report.results['heuristic'].hit_rates[k]:.2f}%"
+        )
+        self.ml_kpi.value_label.setText(
+            f"{100 * self._current_run.report.results['statistical_ml'].hit_rates[k]:.2f}%"
+        )
+
+    def _render_audit(self, report: BenchmarkReport) -> None:
+        k = self._selected_k()
+        rows = report.audit_rows
+        heuristic_hits = sum(row.heuristic_hit_k[k] for row in rows)
+        ml_hits = sum(row.ml_hit_k[k] for row in rows)
+        expected = len(rows) * k / CODE_COUNT
+        self.audit_summary.setText(
+            f"Heuristic Hits@{k}: {heuristic_hits} / {len(rows)}  ·  "
+            f"Statistical ML Hits@{k}: {ml_hits} / {len(rows)}  ·  "
+            f"Expected Random: {expected:.3f}"
+        )
+
+        query = self.audit_filter.text().strip().casefold()
+        hits_only = self.audit_hits_only.isChecked()
+        visible: List[Tuple[int, AuditRow]] = []
+        for audit_index, audit_row in enumerate(rows):
+            date_text = audit_row.draw_date.isoformat()
+            if query and query not in date_text.casefold() and query not in audit_row.actual_3up:
+                continue
+            if hits_only and not (
+                audit_row.heuristic_hit_k[k] or audit_row.ml_hit_k[k]
+            ):
+                continue
+            visible.append((audit_index, audit_row))
+
+        self._visible_audit_rows = visible
+        self.audit_table.setRowCount(len(visible))
+        for table_row, (audit_index, audit_row) in enumerate(visible):
+            values = (
+                audit_row.draw_date.isoformat(),
+                audit_row.actual_3up,
+                str(audit_row.heuristic_rank),
+                "Yes" if audit_row.heuristic_hit_k[k] else "No",
+                str(audit_row.ml_rank),
+                "Yes" if audit_row.ml_hit_k[k] else "No",
+                ", ".join(audit_row.heuristic_top_10),
+                ", ".join(audit_row.ml_top_10),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                    if column in (6, 7)
+                    else Qt.AlignmentFlag.AlignCenter
+                )
+                if column in (6, 7):
+                    item.setFont(QFont("Consolas", 8))
+                else:
+                    item.setFont(QFont("Consolas", 9))
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, audit_index)
+                self.audit_table.setItem(table_row, column, item)
+
+    def _populate_audit_table(self) -> None:
+        if self._current_run is not None:
+            self._render_audit(self._current_run.report)
+
+    def _show_audit_detail(self, table_row: int) -> None:
+        item = self.audit_table.item(table_row, 0)
+        if item is None or self._current_run is None:
+            return
+        audit_index = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(audit_index, int):
+            return
+        audit_row = self._current_run.report.audit_rows[audit_index]
+        k = self._selected_k()
+        prior_count = self._current_run.report.min_history + audit_index
+        details = (
+            f"Draw date: {audit_row.draw_date.isoformat()}\n"
+            f"Actual 3UP: {audit_row.actual_3up}\n"
+            f"Historical draws available before this draw: {prior_count}\n\n"
+            f"Heuristic rank: {audit_row.heuristic_rank}\n"
+            f"Heuristic Hit@{k}: {'Yes' if audit_row.heuristic_hit_k[k] else 'No'}\n"
+            f"Heuristic Top-10: {', '.join(audit_row.heuristic_top_10)}\n\n"
+            f"Statistical ML rank: {audit_row.ml_rank}\n"
+            f"Statistical ML Hit@{k}: {'Yes' if audit_row.ml_hit_k[k] else 'No'}\n"
+            f"Statistical ML Top-10: {', '.join(audit_row.ml_top_10)}\n\n"
+            "Strict prior-only context: only records with "
+            "draw_date < target_date were used to score this draw."
+        )
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Historical draw audit")
+        dialog.resize(620, 410)
+        dialog_layout = QVBoxLayout(dialog)
+        details_view = QPlainTextEdit()
+        details_view.setReadOnly(True)
+        details_view.setFont(QFont("Consolas", 10))
+        details_view.setPlainText(details)
+        dialog_layout.addWidget(details_view)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(dialog.accept)
+        dialog_layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignRight)
+        dialog.exec()
+
+    def clear_history(self) -> None:
+        self.auto_run_timer.stop()
+        self.clear_history_requested.emit()
+        self._runs.clear()
+        self._current_run = None
+        self._visible_audit_rows.clear()
+        self.run_history_table.setRowCount(0)
+        self.comparison_table.clearContents()
+        self.audit_table.setRowCount(0)
+        self.audit_summary.setText("Run a benchmark to inspect historical draws.")
+        self.audit_filter.clear()
+        self.audit_hits_only.setChecked(False)
+        self.report_console.clear()
+        self.evaluated_kpi.value_label.setText("—")
+        self.date_range_kpi.value_label.setText("—")
+        self.heuristic_kpi.value_label.setText("—")
+        self.ml_kpi.value_label.setText("—")
+        self.conclusion_kpi.value_label.setText("NOT RUN")
+        self.conclusion_kpi.value_label.setProperty("state", "unknown")
+        self.conclusion_kpi.value_label.style().unpolish(
+            self.conclusion_kpi.value_label
+        )
+        self.conclusion_kpi.value_label.style().polish(
+            self.conclusion_kpi.value_label
+        )
+        self.export_button.setEnabled(False)
+        self.export_audit_button.setEnabled(False)
+        self.status_label.setText("No benchmark run yet")
+
+    def show_error(self, message: str) -> None:
+        self.status_label.setText(f"Benchmark failed: {message}")
+        if self._current_run is None:
+            self.report_console.setPlainText(f"Benchmark failed:\n{message}")
+        QMessageBox.critical(self, "Benchmark failed", message)
+
+    def export_report(self) -> None:
+        if self._current_run is None:
+            return
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export benchmark report",
+            "thai_3up_benchmark.txt",
+            "Text files (*.txt)",
+        )
+        if not filepath:
+            return
+        try:
+            Path(filepath).write_text(
+                self._current_run.formatted_text,
+                encoding="utf-8",
+            )
+        except OSError as error:
+            QMessageBox.critical(self, "Report export failed", str(error))
+        else:
+            self.status_label.setText(f"Report exported: {filepath}")
+
+    def export_audit_csv(self) -> None:
+        if self._current_run is None or not self._visible_audit_rows:
+            return
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export visible audit rows",
+            "thai_3up_audit.csv",
+            "CSV files (*.csv)",
+        )
+        if not filepath:
+            return
+        k = self._selected_k()
+        fields = (
+            "draw_date",
+            "actual_3up",
+            "heuristic_rank",
+            f"heuristic_hit_at_{k}",
+            "ml_rank",
+            f"ml_hit_at_{k}",
+            "heuristic_top_10",
+            "ml_top_10",
+        )
+        try:
+            with Path(filepath).open("w", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                for _, row in self._visible_audit_rows:
+                    writer.writerow(
+                        {
+                            "draw_date": row.draw_date.isoformat(),
+                            "actual_3up": row.actual_3up,
+                            "heuristic_rank": row.heuristic_rank,
+                            f"heuristic_hit_at_{k}": row.heuristic_hit_k[k],
+                            "ml_rank": row.ml_rank,
+                            f"ml_hit_at_{k}": row.ml_hit_k[k],
+                            "heuristic_top_10": ", ".join(row.heuristic_top_10),
+                            "ml_top_10": ", ".join(row.ml_top_10),
+                        }
+                    )
+        except OSError as error:
+            QMessageBox.critical(self, "Audit export failed", str(error))
+        else:
+            self.status_label.setText(f"Audit CSV exported: {filepath}")
