@@ -22,6 +22,7 @@ MIN_SUBPERIOD_OBSERVATIONS = 10
 PARTIAL_MATCH_THRESHOLD = 2
 UNIFORM_POSITIONAL_MATCH2_PROBABILITY = 0.028
 UNIFORM_MULTISET_MATCH2_PROBABILITY = 0.17713
+UNIFORM_MRR = sum(1.0 / rank for rank in range(1, CODE_COUNT + 1)) / CODE_COUNT
 RecordValue = Tuple[date, int]
 
 
@@ -34,6 +35,7 @@ class ModelMetrics:
     p_values: Dict[int, float]
     best_pos_match_at_k: Dict[int, float] = field(default_factory=dict)
     best_multiset_match_at_k: Dict[int, float] = field(default_factory=dict)
+    mrr: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,7 @@ class WatchlistCandidate:
     digit_sum: int
     pattern: str
     reason: str
+    ranker_probability: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -467,6 +470,12 @@ def _probabilities(log_scores: Sequence[float]) -> List[float]:
     return [weight / denominator for weight in weights]
 
 
+def _score_probabilities(scores: Mapping[str, float]) -> Dict[str, float]:
+    ordered_codes = [f"{code:03d}" for code in range(CODE_COUNT)]
+    probabilities = _probabilities([scores[code] for code in ordered_codes])
+    return dict(zip(ordered_codes, probabilities))
+
+
 def score_3up_candidates(
     history: Iterable[Mapping[str, object]],
     target_date: date,
@@ -560,6 +569,7 @@ def build_next_draw_watchlist(
 
     ranked_candidates: Dict[str, Tuple[WatchlistCandidate, ...]] = {}
     for ranker_name, scores in score_sets.items():
+        probabilities_by_code = _score_probabilities(scores)
         ranked_scores = sorted(
             scores.items(),
             key=lambda item: (-item[1], item[0]),
@@ -600,6 +610,7 @@ def build_next_draw_watchlist(
                     digit_sum=sum(int(digit) for digit in digits),
                     pattern=pattern,
                     reason=reason,
+                    ranker_probability=probabilities_by_code[code_text],
                 )
             )
         ranked_candidates[ranker_name] = tuple(candidates)
@@ -691,6 +702,7 @@ def walk_forward_benchmark(
     multiset_match_hits: Dict[str, Dict[int, int]] = {
         name: {k: 0 for k in TOP_K_VALUES} for name in MODEL_NAMES[1:]
     }
+    reciprocal_rank_sum = {name: 0.0 for name in MODEL_NAMES[1:]}
     audit_rows: List[AuditRow] = []
 
     for target_date, target_code in records[min_history:]:
@@ -709,6 +721,7 @@ def walk_forward_benchmark(
             )
             ranked_codes[name] = ranked
             target_rank = ranked.index(target_code)
+            reciprocal_rank_sum[name] += 1.0 / (target_rank + 1)
             for k in TOP_K_VALUES:
                 hits[name][k] += int(target_rank < k)
             best_pos_match, best_multiset_match = _best_partial_matches(
@@ -783,6 +796,7 @@ def walk_forward_benchmark(
             )
             for k in TOP_K_VALUES
         },
+        mrr=UNIFORM_MRR,
     )
     for name in MODEL_NAMES[1:]:
         rates = {k: hits[name][k] / observations for k in TOP_K_VALUES}
@@ -810,6 +824,7 @@ def walk_forward_benchmark(
                 k: multiset_match_hits[name][k] / observations
                 for k in TOP_K_VALUES
             },
+            mrr=reciprocal_rank_sum[name] / observations,
         )
 
     return BenchmarkReport(
@@ -985,6 +1000,18 @@ def format_report(report: BenchmarkReport) -> str:
                 f"  {name}: {100 * metrics.hit_rates[k]:.2f}% | "
                 f"{metrics.log_loss:.4f} | {metrics.brier_score:.4f} | {note}"
             )
+
+    lines.extend(
+        [
+            "",
+            (
+                "MRR (mean reciprocal rank; higher is better; uniform "
+                f"reference = {report.results['uniform_random'].mrr:.4f})"
+            ),
+        ]
+    )
+    for name in MODEL_NAMES:
+        lines.append(f"  {name}: {report.results[name].mrr:.4f}")
 
     lines.extend(
         [

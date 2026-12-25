@@ -19,6 +19,8 @@
 - Run coverage and drift calculations in the existing benchmark worker; preserve the UI thread, run-ID stale-result guard, dark-blue theme, and high-contrast table selection.
 - Treat lottery benchmark metrics as historical experiments, not predictions. Keep the disclaimer, random-baseline comparison, multiple-comparisons caveat, and reproducible raw report visible in the UI.
 - Treat PartialMatch@2 positional and unordered-multiset rates as baseline comparisons only; keep them labeled as not predictive and compare them with the approximate uniform reference.
+- Keep MRR as a descriptive comparison metric alongside Hit@K, log-loss, and Brier, with its uniform reference explicit.
+- Label the Watchlist Ranker Probability as uncalibrated softmax over all 1,000 codes from the raw ranker score, never as a prediction or win probability.
 - Retain each benchmark parameter set and its report for the current session so selecting a prior run restores its comparison, audit, and report views.
 - Preserve existing UI-facing repository methods when adding or renaming APIs; update direct callers together.
 - Keep exported 3UP data limited to `draw_date`, `first_prize_6d`, and `prize_3up`.

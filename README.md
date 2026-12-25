@@ -91,7 +91,8 @@ python -m services.ml_benchmark
 By default, the first 100 chronological draws are initial history and every
 later draw is evaluated at K=10, 25, 50, and 100. `--min-history` and
 `--rolling-window` can adjust those settings. The report includes Hit@K,
-log-loss, multiclass Brier score, and an approximate binomial sanity check;
+log-loss, multiclass Brier score, MRR (mean reciprocal rank with a uniform
+reference of about 0.0075), and an approximate binomial sanity check;
 nominal p-values are not corrected for multiple comparisons.
 
 The report also includes PartialMatch@2 baseline rates for each ranker at K=10,
@@ -116,11 +117,16 @@ displays the comparison, parameter-run history, and prior-only actual-vs-ranker
 audit tables, plus the raw report. Select a saved parameter run to restore its
 views, filter the audit by date or 3UP, inspect a draw's prior-only Top-10
 context, and export the report as `.txt` or visible audit rows as CSV. Optional
-auto-run is off by default and debounced when enabled. The **Next-Draw
+auto-run is off by default and debounced when enabled. The **Comparison**
+view shows Hit@K, PartialMatch@2 positional and unordered multiset rates,
+log-loss, Brier, and MRR with uniform reference rows. The **Next-Draw
 Watchlist** view shows separate heuristic and statistical-ML desk-research
 rankings from the full stored history, with a tentative standard draw date,
-copy, and CSV export. Its warning remains explicit: this is historical ranking
-only, not a prediction or gambling advice; verify the official GLO schedule.
+copy, and CSV export. Its Ranker Probability column is softmax over all 1,000
+codes from the raw ranker score; it is uncalibrated and must not be read as a
+win probability or prediction. Its warning remains explicit: this is historical
+ranking only, not a prediction or gambling advice; verify the official GLO
+schedule.
 The **Coverage & Gaps** and **Sub-Period Drift** views use the same fetched
 chronological rows and are computed in the benchmark worker. Coverage findings
 are advisory; drift metrics score each held-out draw using only strictly earlier

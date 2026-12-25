@@ -1,4 +1,5 @@
 import io
+import math
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, timedelta
@@ -207,6 +208,8 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("baseline comparison only", text)
         self.assertIn("Positional", text)
         self.assertIn("multiset", text)
+        self.assertIn("MRR", text)
+        self.assertIn("mean reciprocal rank", text.lower())
         for name in ("heuristic", "statistical_ml"):
             result = report.results[name]
             for k in TOP_K_VALUES:
@@ -637,6 +640,75 @@ class PartialMatchTests(unittest.TestCase):
                     multiset_overlap_count(code, row.actual_3up)
                     for code in row.ml_top_10
                 ),
+            )
+
+    def test_walk_forward_reports_mrr_and_uniform_reference(self):
+        report = walk_forward_benchmark(_draws(), min_history=4, rolling_window=3)
+        uniform_expected = (
+            sum(1.0 / rank for rank in range(1, 1001)) / 1000
+        )
+
+        self.assertAlmostEqual(
+            report.results["uniform_random"].mrr,
+            uniform_expected,
+        )
+        self.assertAlmostEqual(
+            report.results["uniform_random"].mrr,
+            0.00748547,
+            places=7,
+        )
+        for name, rank_attr in (
+            ("heuristic", "heuristic_rank"),
+            ("statistical_ml", "ml_rank"),
+        ):
+            metrics = report.results[name]
+            expected = (
+                sum(
+                    1.0 / getattr(row, rank_attr)
+                    for row in report.audit_rows
+                )
+                / report.observations
+            )
+            self.assertAlmostEqual(metrics.mrr, expected, places=12)
+            self.assertGreater(metrics.mrr, 0.0)
+            self.assertLessEqual(metrics.mrr, 1.0)
+
+        shuffled_report = walk_forward_benchmark(
+            list(reversed(_draws())),
+            min_history=4,
+            rolling_window=3,
+        )
+        self.assertEqual(report.results, shuffled_report.results)
+
+    def test_watchlist_candidates_include_softmax_probability(self):
+        rows = _draws(18)
+        top_ten = build_next_draw_watchlist(rows, rolling_window=4, top_k=10)
+        full = build_next_draw_watchlist(rows, rolling_window=4, top_k=1000)
+
+        for name in ("heuristic", "statistical_ml"):
+            candidates = getattr(full, name)
+            self.assertEqual(len(candidates), 1000)
+            self.assertAlmostEqual(
+                sum(candidate.ranker_probability for candidate in candidates),
+                1.0,
+                places=9,
+            )
+            probabilities = [
+                candidate.ranker_probability for candidate in candidates
+            ]
+            self.assertTrue(all(0.0 < value <= 1.0 for value in probabilities))
+            self.assertEqual(probabilities, sorted(probabilities, reverse=True))
+            self.assertEqual(
+                getattr(top_ten, name)[0].ranker_probability,
+                candidates[0].ranker_probability,
+            )
+            self.assertAlmostEqual(
+                candidates[0].ranker_probability
+                / candidates[-1].ranker_probability,
+                math.exp(
+                    candidates[0].ranker_score - candidates[-1].ranker_score
+                ),
+                places=6,
             )
 
     def test_partial_match_rates_are_deterministic_and_order_independent(self):

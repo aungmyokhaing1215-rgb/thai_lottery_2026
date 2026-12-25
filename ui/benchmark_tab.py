@@ -67,14 +67,36 @@ class BenchmarkTab(QWidget):
         "K",
         "Ranker",
         "Hit@K (%)",
+        "PosMatch@2 (%)",
+        "SetMatch@2 (%)",
         "Expected (%)",
         "Δ vs Random",
         "Log-loss",
         "Brier",
+        "MRR",
         "Z-score",
         "p-value",
         "Status",
     ]
+    COMPARISON_COLUMN_TOOLTIPS = {
+        "PosMatch@2 (%)": (
+            "Baseline comparison only: share of draws where any Top-K code "
+            "matches the actual 3UP in at least 2 digit positions. The "
+            "uniform_random row shows the approximate reference."
+        ),
+        "SetMatch@2 (%)": (
+            "Baseline comparison only: share of draws where any Top-K code "
+            "shares at least 2 digits regardless of position (multiset "
+            "overlap). The uniform_random row shows the approximate reference."
+        ),
+        "MRR": (
+            "Mean Reciprocal Rank across all evaluated draws: mean of 1/rank "
+            "(higher is better). Descriptive historical metric only."
+        ),
+    }
+    COMPARISON_MRR_DEFAULT = (
+        "Run a benchmark to compare MRR with the uniform baseline."
+    )
     RUN_COLUMNS = [
         "#",
         "Min History",
@@ -127,6 +149,7 @@ class BenchmarkTab(QWidget):
         "Rank",
         "3UP",
         "Ranker Score",
+        "Ranker Probability",
         "Gap (draws)",
         "Rolling Freq",
         "Digit Sum",
@@ -263,6 +286,15 @@ class BenchmarkTab(QWidget):
     def _build_comparison_view(self) -> None:
         page = QWidget()
         page_layout = QVBoxLayout(page)
+        self.comparison_mrr_label = QLabel(self.COMPARISON_MRR_DEFAULT)
+        self.comparison_mrr_label.setObjectName("muted")
+        self.comparison_mrr_label.setWordWrap(True)
+        self.comparison_mrr_label.setToolTip(
+            "MRR is descriptive only. PosMatch@2 and SetMatch@2 are baseline "
+            "comparisons, not prediction claims; uniform_random rows show the "
+            "approximate uniform reference."
+        )
+        page_layout.addWidget(self.comparison_mrr_label)
         self.comparison_table = self._new_table(
             self.COMPARISON_COLUMNS,
             row_count=len(TOP_K_VALUES) * len(MODEL_NAMES),
@@ -270,10 +302,22 @@ class BenchmarkTab(QWidget):
         )
         self._set_column_widths(
             self.comparison_table,
-            (60, 200, 105, 110, 110, 100, 95, 95, 95, 155),
+            (55, 200, 95, 115, 115, 105, 105, 90, 95, 85, 90, 95, 160),
             fixed_columns=(1,),
         )
+        for column, title in enumerate(self.COMPARISON_COLUMNS):
+            tooltip = self.COMPARISON_COLUMN_TOOLTIPS.get(title)
+            header_item = self.comparison_table.horizontalHeaderItem(column)
+            if tooltip and header_item is not None:
+                header_item.setToolTip(tooltip)
         page_layout.addWidget(self.comparison_table)
+        self.comparison_note = QLabel(
+            "PartialMatch@2 columns are baseline comparisons only — not "
+            "prediction claims. Uniform rows show approximate references."
+        )
+        self.comparison_note.setObjectName("muted")
+        self.comparison_note.setWordWrap(True)
+        page_layout.addWidget(self.comparison_note)
         self.views.addTab(page, "Comparison")
 
     def _build_run_history_view(self) -> None:
@@ -463,6 +507,14 @@ class BenchmarkTab(QWidget):
         )
         refresh_hint.setObjectName("muted")
         card_layout.addWidget(refresh_hint)
+        self.watchlist_probability_note = QLabel(
+            "Ranker Probability = softmax over all 1,000 codes from the raw "
+            "ranker score. It is uncalibrated and not a prediction or "
+            "gambling advice."
+        )
+        self.watchlist_probability_note.setObjectName("muted")
+        self.watchlist_probability_note.setWordWrap(True)
+        card_layout.addWidget(self.watchlist_probability_note)
         self.watchlist_warning = QLabel(
             "Historical heuristic only — benchmark is currently INCONCLUSIVE "
             "vs. uniform random."
@@ -504,16 +556,16 @@ class BenchmarkTab(QWidget):
             row_count=0,
             object_name="watchlistTable",
         )
-        widths = (70, 80, 120, 110, 125, 90, 120, 430)
+        widths = (65, 75, 115, 150, 110, 120, 85, 110, 430)
         self._set_column_widths(
             self.heuristic_watchlist_table,
             widths,
-            fixed_columns=(0, 1, 2, 3, 4, 5, 6),
+            fixed_columns=(0, 1, 2, 3, 4, 5, 6, 7),
         )
         self._set_column_widths(
             self.statistical_watchlist_table,
             widths,
-            fixed_columns=(0, 1, 2, 3, 4, 5, 6),
+            fixed_columns=(0, 1, 2, 3, 4, 5, 6, 7),
         )
         self.watchlist_ranker_views.addTab(
             self.heuristic_watchlist_table,
@@ -786,6 +838,8 @@ class BenchmarkTab(QWidget):
         table: QTableWidget,
         candidates: Tuple[WatchlistCandidate, ...],
     ) -> None:
+        reason_column = len(self.WATCHLIST_COLUMNS) - 1
+        probability_column = self.WATCHLIST_COLUMNS.index("Ranker Probability")
         table.setRowCount(len(candidates))
         for row_index, candidate in enumerate(candidates):
             values = self._watchlist_candidate_values(candidate)
@@ -793,12 +847,18 @@ class BenchmarkTab(QWidget):
                 item = QTableWidgetItem(value)
                 item.setTextAlignment(
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                    if column == 7
+                    if column == reason_column
                     else Qt.AlignmentFlag.AlignCenter
                 )
-                if column != 7:
+                if column != reason_column:
                     item.setFont(QFont("Consolas", 9))
                 item.setToolTip(value)
+                if column == probability_column:
+                    item.setToolTip(
+                        "Softmax over all 1,000 codes from the raw ranker "
+                        "score. Uncalibrated and not a prediction or "
+                        "gambling advice."
+                    )
                 table.setItem(row_index, column, item)
 
     def _watchlist_candidate_values(
@@ -812,6 +872,7 @@ class BenchmarkTab(QWidget):
             str(candidate.rank),
             candidate.code,
             f"{candidate.ranker_score:.4f}",
+            f"{100 * candidate.ranker_probability:.2f}%",
             gap,
             (
                 f"{candidate.rolling_frequency}/"
@@ -829,6 +890,8 @@ class BenchmarkTab(QWidget):
         lines = [
             "Historical heuristic only — benchmark is currently INCONCLUSIVE "
             "vs. uniform random.",
+            "Ranker Probability = softmax over all 1,000 codes; uncalibrated "
+            "and not a prediction.",
             (
                 f"Latest draw: {self._watchlist.latest_draw_date.isoformat()} | "
                 "Tentative next draw date; verify official GLO schedule: "
@@ -870,7 +933,8 @@ class BenchmarkTab(QWidget):
         top_k = int(self.watchlist_top_k.currentData())
         notice = (
             "Historical heuristic only — benchmark is currently INCONCLUSIVE "
-            "vs. uniform random."
+            "vs. uniform random. Ranker Probability is uncalibrated softmax "
+            "over all 1,000 codes; not a prediction."
         )
         try:
             with Path(filepath).open("w", encoding="utf-8-sig", newline="") as stream:
@@ -953,6 +1017,13 @@ class BenchmarkTab(QWidget):
         )
 
     def _render_comparison(self, report: BenchmarkReport) -> None:
+        self.comparison_mrr_label.setText(
+            "MRR (higher is better; uniform baseline ≈ "
+            f"{report.results['uniform_random'].mrr:.4f}): Heuristic "
+            f"{report.results['heuristic'].mrr:.4f} · Statistical ML "
+            f"{report.results['statistical_ml'].mrr:.4f}. "
+            "Descriptive baseline comparison only — not a prediction claim."
+        )
         row = 0
         for k in TOP_K_VALUES:
             expected = 100 * k / CODE_COUNT
@@ -970,10 +1041,13 @@ class BenchmarkTab(QWidget):
                     str(k),
                     model_name,
                     f"{hit:.2f}",
+                    f"{100 * metrics.best_pos_match_at_k[k]:.2f}",
+                    f"{100 * metrics.best_multiset_match_at_k[k]:.2f}",
                     f"{expected:.2f}",
                     f"{delta:+.2f}",
                     f"{metrics.log_loss:.4f}",
                     f"{metrics.brier_score:.4f}",
+                    f"{metrics.mrr:.4f}",
                     f"{metrics.z_scores[k]:.3f}",
                     f"{metrics.p_values[k]:.4f}",
                     status,
@@ -982,12 +1056,12 @@ class BenchmarkTab(QWidget):
                     item = QTableWidgetItem(value)
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                        if column in (1, 9)
+                        if column in (1, 12)
                         else Qt.AlignmentFlag.AlignCenter
                     )
-                    if column not in (1, 9):
+                    if column not in (1, 12):
                         item.setFont(QFont("Consolas", 9))
-                    if delta > 0 and model_name != "uniform_random" and column in (2, 4):
+                    if delta > 0 and model_name != "uniform_random" and column in (2, 6):
                         item.setBackground(QColor("#15352f"))
                         item.setToolTip(
                             "Above the uniform reference in this historical sample "
@@ -1175,6 +1249,7 @@ class BenchmarkTab(QWidget):
         self._visible_audit_rows.clear()
         self.run_history_table.setRowCount(0)
         self.comparison_table.clearContents()
+        self.comparison_mrr_label.setText(self.COMPARISON_MRR_DEFAULT)
         self.audit_table.setRowCount(0)
         self.audit_summary.setText("Run a benchmark to inspect historical draws.")
         self.partial_match_summary.setText(self.PARTIAL_MATCH_SUMMARY_DEFAULT)

@@ -195,6 +195,21 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertEqual(tab.views.tabText(6), "Next-Draw Watchlist")
         self.assertIn("INCONCLUSIVE", tab.watchlist_warning.text())
         self.assertIn("verify official GLO schedule", tab.watchlist_target_label.text())
+        self.assertIn("uncalibrated", tab.watchlist_probability_note.text().lower())
+        self.assertIn("not a prediction", tab.watchlist_probability_note.text().lower())
+        self.assertEqual(
+            tab.heuristic_watchlist_table.horizontalHeaderItem(3).text(),
+            "Ranker Probability",
+        )
+        first_candidate = tab._watchlist.heuristic[0]
+        self.assertEqual(
+            tab.heuristic_watchlist_table.item(0, 3).text(),
+            f"{100 * first_candidate.ranker_probability:.2f}%",
+        )
+        self.assertIn(
+            "uncalibrated",
+            tab.heuristic_watchlist_table.item(0, 3).toolTip().lower(),
+        )
         self.assertEqual(tab.heuristic_watchlist_table.rowCount(), 10)
         self.assertEqual(tab.statistical_watchlist_table.rowCount(), 10)
         tab.watchlist_top_k.setCurrentIndex(tab.watchlist_top_k.findData(25))
@@ -206,6 +221,8 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertIn("Historical heuristic only", clipboard_text)
         self.assertIn("Statistical ML", clipboard_text)
         self.assertIn("3UP", clipboard_text)
+        self.assertIn("Ranker Probability", clipboard_text)
+        self.assertIn("uncalibrated", clipboard_text.lower())
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             export_path = Path(temporary_directory) / "watchlist.csv"
@@ -222,8 +239,105 @@ class BenchmarkUiTests(unittest.TestCase):
             {"Heuristic", "Statistical ML"},
         )
         self.assertIn("Rolling Freq", exported[0])
+        self.assertIn("Ranker Probability", exported[0])
+        self.assertIn("uncalibrated", exported[0]["Notice"].lower())
         self.assertIn("Tentative Target Date", exported[0])
         self.assertIn("Notice", exported[0])
+        tab.close()
+
+    def test_comparison_view_shows_mrr_and_partial_match_baselines(self):
+        tab = BenchmarkTab()
+        repository = BenchmarkRepository()
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        tab.display_report(report, format_report(report), (10, 10))
+
+        headers = [
+            tab.comparison_table.horizontalHeaderItem(index).text()
+            for index in range(tab.comparison_table.columnCount())
+        ]
+        self.assertEqual(headers, tab.COMPARISON_COLUMNS)
+        for column_name in ("PosMatch@2 (%)", "SetMatch@2 (%)", "MRR"):
+            self.assertIn(column_name, headers)
+            header_item = tab.comparison_table.horizontalHeaderItem(
+                headers.index(column_name)
+            )
+            self.assertTrue(header_item.toolTip())
+        self.assertIn(
+            "baseline comparison only",
+            tab.comparison_table.horizontalHeaderItem(
+                headers.index("PosMatch@2 (%)")
+            ).toolTip().lower(),
+        )
+        self.assertIn(
+            "multiset",
+            tab.comparison_table.horizontalHeaderItem(
+                headers.index("SetMatch@2 (%)")
+            ).toolTip().lower(),
+        )
+
+        uniform_metrics = report.results["uniform_random"]
+        heuristic_metrics = report.results["heuristic"]
+        self.assertEqual(
+            tab.comparison_table.item(0, headers.index("Ranker")).text(),
+            "uniform_random",
+        )
+        self.assertEqual(
+            tab.comparison_table.item(0, headers.index("PosMatch@2 (%)")).text(),
+            f"{100 * uniform_metrics.best_pos_match_at_k[10]:.2f}",
+        )
+        self.assertEqual(
+            tab.comparison_table.item(0, headers.index("SetMatch@2 (%)")).text(),
+            f"{100 * uniform_metrics.best_multiset_match_at_k[10]:.2f}",
+        )
+        self.assertEqual(
+            tab.comparison_table.item(0, headers.index("MRR")).text(),
+            f"{uniform_metrics.mrr:.4f}",
+        )
+
+        self.assertEqual(
+            tab.comparison_table.item(1, headers.index("Ranker")).text(),
+            "heuristic",
+        )
+        self.assertEqual(
+            tab.comparison_table.item(1, headers.index("PosMatch@2 (%)")).text(),
+            f"{100 * heuristic_metrics.best_pos_match_at_k[10]:.2f}",
+        )
+        self.assertEqual(
+            tab.comparison_table.item(1, headers.index("SetMatch@2 (%)")).text(),
+            f"{100 * heuristic_metrics.best_multiset_match_at_k[10]:.2f}",
+        )
+        self.assertEqual(
+            tab.comparison_table.item(1, headers.index("MRR")).text(),
+            f"{heuristic_metrics.mrr:.4f}",
+        )
+
+        mrr_label = tab.comparison_mrr_label.text()
+        self.assertIn("MRR", mrr_label)
+        self.assertIn("uniform baseline", mrr_label.lower())
+        self.assertIn(f"{uniform_metrics.mrr:.4f}", mrr_label)
+        self.assertIn(f"{heuristic_metrics.mrr:.4f}", mrr_label)
+        self.assertIn(
+            f"{report.results['statistical_ml'].mrr:.4f}", mrr_label
+        )
+        self.assertIn("not a prediction claim", mrr_label.lower())
+        self.assertIn(
+            "baseline comparisons only",
+            tab.comparison_note.text().lower(),
+        )
+
+        tab.clear_history()
+        self.assertEqual(
+            tab.comparison_mrr_label.text(),
+            tab.COMPARISON_MRR_DEFAULT,
+        )
+        self.assertEqual(
+            tab.comparison_table.item(0, 0),
+            None,
+        )
         tab.close()
 
     def test_run_history_restores_results_and_audit_filters(self):
