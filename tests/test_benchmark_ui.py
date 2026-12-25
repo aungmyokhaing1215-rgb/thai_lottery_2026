@@ -17,6 +17,8 @@ from services.ml_benchmark import (
     TOP_K_VALUES,
     build_next_draw_watchlist,
     format_report,
+    scan_draw_coverage,
+    subperiod_drift_check,
     walk_forward_benchmark,
 )
 from ui.benchmark_tab import BenchmarkTab
@@ -84,7 +86,7 @@ class BenchmarkUiTests(unittest.TestCase):
             130,
         )
         self.assertGreaterEqual(
-            benchmark_tab.audit_table.columnWidth(6),
+            benchmark_tab.audit_table.columnWidth(10),
             550,
         )
         self.assertGreaterEqual(
@@ -94,11 +96,11 @@ class BenchmarkUiTests(unittest.TestCase):
             ).horizontalAdvance("uniform_random")
             + 16,
         )
-        preview_item = benchmark_tab.audit_table.item(0, 6)
+        preview_item = benchmark_tab.audit_table.item(0, 10)
         self.assertLessEqual(
             QFontMetrics(preview_item.font()).horizontalAdvance(preview_item.text())
             + 16,
-            benchmark_tab.audit_table.columnWidth(6),
+            benchmark_tab.audit_table.columnWidth(10),
         )
         self.assertEqual(
             benchmark_tab.audit_table.horizontalScrollBarPolicy(),
@@ -256,7 +258,7 @@ class BenchmarkUiTests(unittest.TestCase):
             all(
                 any(
                     tab.audit_table.item(row, column).text() == "Yes"
-                    for column in (3, 5)
+                    for column in (3, 7)
                 )
                 for row in range(tab.audit_table.rowCount())
             )
@@ -280,6 +282,13 @@ class BenchmarkUiTests(unittest.TestCase):
                 exported = list(csv.DictReader(stream))
         self.assertEqual(len(exported), first_report.observations)
         self.assertIn("heuristic_top_10", exported[0])
+        for column in (
+            "heuristic_max_pos_match",
+            "heuristic_max_multiset_match",
+            "ml_max_pos_match",
+            "ml_max_multiset_match",
+        ):
+            self.assertIn(column, exported[0])
 
         tab.auto_run.setChecked(True)
         tab.min_history.setValue(101)
@@ -291,6 +300,237 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertEqual(tab.run_history_table.rowCount(), 0)
         self.assertEqual(tab.audit_table.rowCount(), 0)
         self.assertEqual(tab.evaluated_kpi.value_label.text(), "—")
+        tab.close()
+
+    def test_coverage_and_drift_views_render_restore_and_clear(self):
+        tab = BenchmarkTab()
+        analysis_rows = [
+            {"draw_date": date(2024, 1, 1), "prize_3up": "007"},
+            {"draw_date": date(2024, 2, 16), "prize_3up": "041"},
+            {"draw_date": date(2024, 3, 1), "prize_3up": "203"},
+        ]
+        coverage = scan_draw_coverage(analysis_rows, today=date(2024, 12, 31))
+        drift = subperiod_drift_check(
+            analysis_rows,
+            min_history=1,
+            rolling_window=2,
+        )
+
+        tab.display_analysis(coverage, drift)
+
+        self.assertEqual(tab.coverage_rows_kpi.value_label.text(), "3")
+        self.assertEqual(
+            tab.coverage_span_kpi.value_label.text(),
+            "2024-01-01 → 2024-03-01",
+        )
+        self.assertEqual(tab.coverage_gaps_kpi.value_label.text(), "1")
+        self.assertEqual(tab.coverage_missing_kpi.value_label.text(), "2")
+        self.assertEqual(tab.coverage_table.rowCount(), 1)
+        self.assertEqual(
+            [tab.coverage_table.item(0, column).text() for column in range(5)],
+            ["2024-01-01", "2024-02-16", "46", "2", "high"],
+        )
+        self.assertEqual(
+            tab.coverage_table.item(0, 4).foreground().color().name(),
+            "#fbbf24",
+        )
+        self.assertIn("Recognized holiday-shift", tab.coverage_anomalies.text())
+        self.assertIn("holiday shifts", tab.coverage_note.text())
+
+        self.assertEqual(tab.drift_table.rowCount(), 1)
+        self.assertEqual(tab.drift_table.columnCount(), len(tab.DRIFT_COLUMNS))
+        self.assertEqual(tab.drift_table.item(0, 0).text(), "2024–2024")
+        self.assertEqual(tab.drift_table.item(0, 2).text(), "2")
+        self.assertEqual(tab.drift_table.item(0, 5).text(), "1.00")
+        self.assertEqual(tab.drift_table.item(0, 10).text(), "insufficient_data")
+        self.assertEqual(
+            tab.drift_table.item(0, 10).foreground().color().name(),
+            "#fbbf24",
+        )
+        self.assertIn("1 chronological period", tab.drift_status_label.text())
+        self.assertEqual(
+            tab.drift_table.horizontalScrollBarPolicy(),
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+        )
+        theme_window = MainWindow()
+        self.assertIn(
+            "QTableWidget#driftTable::item:selected",
+            theme_window.styleSheet(),
+        )
+        theme_window.close()
+
+        repository = BenchmarkRepository()
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        tab.display_report(
+            report,
+            format_report(report),
+            (10, 10),
+            coverage_report=coverage,
+            drift_rows=drift,
+        )
+        tab.display_analysis(
+            scan_draw_coverage(
+                [{"draw_date": date(2024, 5, 1), "prize_3up": "007"}],
+                today=date(2024, 12, 31),
+            ),
+            (),
+        )
+        self.assertEqual(tab.coverage_rows_kpi.value_label.text(), "1")
+        self.assertEqual(tab.drift_table.rowCount(), 0)
+
+        tab._load_run_row(0)
+        self.assertEqual(tab.coverage_rows_kpi.value_label.text(), "3")
+        self.assertEqual(tab.coverage_table.rowCount(), 1)
+        self.assertEqual(tab.drift_table.rowCount(), 1)
+
+        tab.clear_history()
+
+        self.assertIsNone(tab._coverage_report)
+        self.assertEqual(tab._drift_rows, ())
+        self.assertEqual(tab.coverage_table.rowCount(), 0)
+        self.assertEqual(tab.drift_table.rowCount(), 0)
+        self.assertEqual(tab.coverage_rows_kpi.value_label.text(), "—")
+        self.assertEqual(tab.coverage_span_kpi.value_label.text(), "—")
+        self.assertEqual(tab.coverage_gaps_kpi.value_label.text(), "—")
+        self.assertEqual(tab.coverage_missing_kpi.value_label.text(), "—")
+        self.assertEqual(
+            tab.coverage_anomalies.text(),
+            "Run a benchmark to scan date anomalies.",
+        )
+        self.assertEqual(
+            tab.drift_status_label.text(),
+            "Run a benchmark to calculate sub-period metrics.",
+        )
+        tab.close()
+
+    def test_benchmark_error_clears_previous_analysis_views(self):
+        window = MainWindow()
+        window._benchmark_run_id = 1
+        analysis_rows = [
+            {"draw_date": date(2024, 1, 1), "prize_3up": "007"},
+            {"draw_date": date(2024, 2, 16), "prize_3up": "041"},
+        ]
+        window._on_analysis_ready(
+            1,
+            scan_draw_coverage(analysis_rows, today=date(2024, 12, 31)),
+            subperiod_drift_check(
+                analysis_rows,
+                min_history=1,
+                rolling_window=2,
+            ),
+        )
+        self.assertEqual(window.benchmark_tab.coverage_table.rowCount(), 1)
+        self.assertEqual(window.benchmark_tab.drift_table.rowCount(), 1)
+
+        with patch("ui.benchmark_tab.QMessageBox.critical"):
+            window._on_benchmark_error(1, "Need more than 100 draws; found 2.")
+
+        self.assertEqual(window.benchmark_tab.coverage_table.rowCount(), 0)
+        self.assertEqual(window.benchmark_tab.drift_table.rowCount(), 0)
+        self.assertEqual(
+            window.benchmark_tab.coverage_rows_kpi.value_label.text(),
+            "—",
+        )
+        self.assertEqual(
+            window.benchmark_tab.drift_status_label.text(),
+            "Run a benchmark to calculate sub-period metrics.",
+        )
+        self.assertIn("Benchmark failed", window.benchmark_tab.status_label.text())
+        window.close()
+
+    def test_audit_partial_match_columns_and_summary(self):
+        tab = BenchmarkTab()
+        repository = BenchmarkRepository()
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        tab.display_report(report, format_report(report), (10, 10))
+
+        headers = [
+            tab.audit_table.horizontalHeaderItem(index).text()
+            for index in range(tab.audit_table.columnCount())
+        ]
+        for column_name in ("H Max Pos", "H Max Set", "ML Max Pos", "ML Max Set"):
+            self.assertIn(column_name, headers)
+            header_item = tab.audit_table.horizontalHeaderItem(
+                headers.index(column_name)
+            )
+            self.assertTrue(header_item.toolTip())
+        self.assertIn(
+            "positional",
+            tab.audit_table.horizontalHeaderItem(
+                headers.index("H Max Pos")
+            ).toolTip().lower(),
+        )
+        self.assertIn(
+            "unordered",
+            tab.audit_table.horizontalHeaderItem(
+                headers.index("H Max Set")
+            ).toolTip().lower(),
+        )
+        self.assertIn(
+            "positional",
+            tab.audit_table.horizontalHeaderItem(
+                headers.index("ML Max Pos")
+            ).toolTip().lower(),
+        )
+        self.assertIn(
+            "unordered",
+            tab.audit_table.horizontalHeaderItem(
+                headers.index("ML Max Set")
+            ).toolTip().lower(),
+        )
+
+        first_audit = report.audit_rows[0]
+        self.assertEqual(
+            tab.audit_table.item(0, headers.index("H Max Pos")).text(),
+            str(first_audit.heuristic_max_pos_match[10]),
+        )
+        self.assertEqual(
+            tab.audit_table.item(0, headers.index("H Max Set")).text(),
+            str(first_audit.heuristic_max_multiset_match[10]),
+        )
+        self.assertEqual(
+            tab.audit_table.item(0, headers.index("ML Max Pos")).text(),
+            str(first_audit.ml_max_pos_match[10]),
+        )
+        self.assertEqual(
+            tab.audit_table.item(0, headers.index("ML Max Set")).text(),
+            str(first_audit.ml_max_multiset_match[10]),
+        )
+
+        summary = tab.partial_match_summary.text()
+        self.assertIn("PartialMatch@2", summary)
+        self.assertIn("K=10", summary)
+        self.assertIn("uniform baseline", summary.lower())
+        self.assertIn("Positional", summary)
+        self.assertIn("Unordered", summary)
+        self.assertIn("%", summary)
+        self.assertIn("not a prediction", tab.partial_match_summary.toolTip().lower())
+        self.assertIn(
+            f"{100 * report.results['uniform_random'].best_pos_match_at_k[10]:.2f}%",
+            summary,
+        )
+        self.assertIn(
+            f"{100 * report.results['uniform_random'].best_multiset_match_at_k[10]:.2f}%",
+            summary,
+        )
+
+        tab.audit_k.setCurrentIndex(tab.audit_k.findData(100))
+        self.assertIn("K=100", tab.partial_match_summary.text())
+        self.assertEqual(
+            tab.audit_table.item(0, headers.index("ML Max Set")).text(),
+            str(first_audit.ml_max_multiset_match[100]),
+        )
+
+        tab.clear_history()
+        self.assertIn("Run a benchmark", tab.partial_match_summary.text())
         tab.close()
 
     def test_stale_run_result_is_ignored(self):

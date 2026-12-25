@@ -94,6 +94,14 @@ later draw is evaluated at K=10, 25, 50, and 100. `--min-history` and
 log-loss, multiclass Brier score, and an approximate binomial sanity check;
 nominal p-values are not corrected for multiple comparisons.
 
+The report also includes PartialMatch@2 baseline rates for each ranker at K=10,
+25, 50, and 100: the share of draws where any Top-K code shares at least two
+digits with the actual 3UP, measured both positionally (same digit position)
+and as unordered multiset overlap. Approximate uniform-random reference rates
+are shown alongside them. These partial-match figures are baseline comparisons
+only, not prediction claims or gambling advice; the **Actual vs. Ranker Audit**
+tab shows the per-draw maxima for the selected Audit K.
+
 Use `--drift-years 5` (the default) to append chronological sub-period metrics
 for Hit@10, log-loss, and Brier score; periods with too few held-out draws are
 marked `insufficient_data`. Use `--check-coverage` for a concise date-coverage

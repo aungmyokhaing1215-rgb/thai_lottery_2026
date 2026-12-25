@@ -703,6 +703,7 @@ class MainWindow(QMainWindow):
             return
         self._benchmark_analysis.pop(run_id, None)
         self.benchmark_tab.set_running(False)
+        self.benchmark_tab.clear_analysis()
         self.benchmark_tab.show_error(message)
         self.statusBar().showMessage(f"Benchmark failed: {message}")
 

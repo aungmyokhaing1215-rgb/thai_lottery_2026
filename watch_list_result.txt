@@ -1,0 +1,28 @@
+Historical heuristic only — benchmark is currently INCONCLUSIVE vs. uniform random.
+Latest draw: 2026-12-17 | Tentative next draw date; verify official GLO schedule: 2027-01-01
+
+Heuristic
+Rank	3UP	Ranker Score	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
+1	212	-3.8165	7	1/100	5	One pair	Prior frequency, lag, month/day and rolling digits; recent 1/100.
+2	972	-3.8203	22	1/100	18	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
+3	519	-3.8781	94	1/100	15	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
+4	684	-4.7649	244	0/100	18	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
+5	395	-4.7669	68	1/100	17	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
+6	371	-4.8186	259	0/100	11	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
+7	902	-4.8721	307	0/100	11	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
+8	706	-4.8807	23	1/100	13	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
+9	391	-4.8861	153	0/100	13	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
+10	605	-4.8952	83	1/100	11	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
+
+Statistical ML
+Rank	3UP	Ranker Score	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
+1	377	-4.7953	44	1/100	17	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
+2	684	-4.8267	244	0/100	18	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+3	417	-4.9640	92	1/100	12	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+4	387	-4.9747	14	1/100	18	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+5	867	-4.9800	56	1/100	21	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+6	324	-4.9843	34	1/100	9	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+7	411	-4.9900	93	1/100	6	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
+8	227	-4.9905	40	1/100	11	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
+9	391	-4.9971	153	0/100	13	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+10	907	-5.1752	89	1/100	16	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.

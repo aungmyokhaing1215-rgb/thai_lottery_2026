@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from services.ml_benchmark import (
     CODE_COUNT,
     MODEL_NAMES,
+    PARTIAL_MATCH_THRESHOLD,
     TOP_K_VALUES,
     AuditRow,
     BenchmarkReport,
@@ -92,11 +93,36 @@ class BenchmarkTab(QWidget):
         "Actual 3UP",
         "Heuristic Rank",
         "Hit@K (H)",
+        "H Max Pos",
+        "H Max Set",
         "ML Rank",
         "Hit@K (ML)",
+        "ML Max Pos",
+        "ML Max Set",
         "Heuristic Top-10 Preview",
         "ML Top-10 Preview",
     ]
+    AUDIT_COLUMN_TOOLTIPS = {
+        "H Max Pos": (
+            "Heuristic Top-K best positional match (0–3): digits matching the "
+            "actual 3UP in the same position. Baseline comparison only."
+        ),
+        "H Max Set": (
+            "Heuristic Top-K best unordered multiset overlap (0–3): shared "
+            "digits regardless of position. Baseline comparison only."
+        ),
+        "ML Max Pos": (
+            "Statistical ML Top-K best positional match (0–3): digits matching "
+            "the actual 3UP in the same position. Baseline comparison only."
+        ),
+        "ML Max Set": (
+            "Statistical ML Top-K best unordered multiset overlap (0–3): shared "
+            "digits regardless of position. Baseline comparison only."
+        ),
+    }
+    PARTIAL_MATCH_SUMMARY_DEFAULT = (
+        "Run a benchmark to compare PartialMatch@2 rates with the uniform baseline."
+    )
     WATCHLIST_COLUMNS = [
         "Rank",
         "3UP",
@@ -271,10 +297,20 @@ class BenchmarkTab(QWidget):
         self.audit_hits_only = QCheckBox("Hits only")
         self.audit_summary = QLabel("Run a benchmark to inspect historical draws.")
         self.audit_summary.setObjectName("muted")
+        self.partial_match_summary = QLabel(self.PARTIAL_MATCH_SUMMARY_DEFAULT)
+        self.partial_match_summary.setObjectName("muted")
+        self.partial_match_summary.setWordWrap(True)
+        self.partial_match_summary.setToolTip(
+            "Baseline comparison only, not a prediction claim: share of draws "
+            "where any Top-K code shares at least 2 digits with the actual 3UP. "
+            "Positional requires the same digit position; unordered compares "
+            "digit multisets. The uniform reference is approximate."
+        )
         filters.addWidget(self.audit_filter, 1)
         filters.addWidget(self.audit_hits_only)
         page_layout.addLayout(filters)
         page_layout.addWidget(self.audit_summary)
+        page_layout.addWidget(self.partial_match_summary)
         self.audit_table = self._new_table(
             self.AUDIT_COLUMNS,
             row_count=0,
@@ -282,9 +318,14 @@ class BenchmarkTab(QWidget):
         )
         self._set_column_widths(
             self.audit_table,
-            (110, 100, 150, 95, 110, 95, 550, 550),
-            fixed_columns=(2, 6, 7),
+            (110, 100, 150, 95, 95, 95, 110, 95, 95, 95, 550, 550),
+            fixed_columns=(2, 4, 5, 6, 8, 9, 10, 11),
         )
+        for column, title in enumerate(self.AUDIT_COLUMNS):
+            tooltip = self.AUDIT_COLUMN_TOOLTIPS.get(title)
+            header_item = self.audit_table.horizontalHeaderItem(column)
+            if tooltip and header_item is not None:
+                header_item.setToolTip(tooltip)
         self.audit_table.cellDoubleClicked.connect(self._show_audit_detail)
         page_layout.addWidget(self.audit_table)
         self.audit_filter.textChanged.connect(self._populate_audit_table)
@@ -614,6 +655,20 @@ class BenchmarkTab(QWidget):
         self._drift_rows = drift_rows
         self._render_coverage_report(coverage_report)
         self._render_drift_rows(drift_rows)
+
+    def clear_analysis(self) -> None:
+        self._coverage_report = None
+        self._drift_rows = ()
+        self.coverage_rows_kpi.value_label.setText("—")
+        self.coverage_span_kpi.value_label.setText("—")
+        self.coverage_gaps_kpi.value_label.setText("—")
+        self.coverage_missing_kpi.value_label.setText("—")
+        self.coverage_table.setRowCount(0)
+        self.coverage_anomalies.setText("Run a benchmark to scan date anomalies.")
+        self.drift_table.setRowCount(0)
+        self.drift_status_label.setText(
+            "Run a benchmark to calculate sub-period metrics."
+        )
 
     def _render_coverage_report(self, report: CoverageReport) -> None:
         self.coverage_rows_kpi.value_label.setText(f"{report.total_rows:,}")
@@ -973,6 +1028,7 @@ class BenchmarkTab(QWidget):
             f"Statistical ML Hits@{k}: {ml_hits} / {len(rows)}  ·  "
             f"Expected Random: {expected:.3f}"
         )
+        self._render_partial_match_summary(report, rows, k)
 
         query = self.audit_filter.text().strip().casefold()
         hits_only = self.audit_hits_only.isChecked()
@@ -995,8 +1051,12 @@ class BenchmarkTab(QWidget):
                 audit_row.actual_3up,
                 str(audit_row.heuristic_rank),
                 "Yes" if audit_row.heuristic_hit_k[k] else "No",
+                str(audit_row.heuristic_max_pos_match[k]),
+                str(audit_row.heuristic_max_multiset_match[k]),
                 str(audit_row.ml_rank),
                 "Yes" if audit_row.ml_hit_k[k] else "No",
+                str(audit_row.ml_max_pos_match[k]),
+                str(audit_row.ml_max_multiset_match[k]),
                 ", ".join(audit_row.heuristic_top_10),
                 ", ".join(audit_row.ml_top_10),
             )
@@ -1004,16 +1064,65 @@ class BenchmarkTab(QWidget):
                 item = QTableWidgetItem(value)
                 item.setTextAlignment(
                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                    if column in (6, 7)
+                    if column in (10, 11)
                     else Qt.AlignmentFlag.AlignCenter
                 )
-                if column in (6, 7):
+                if column in (10, 11):
                     item.setFont(QFont("Consolas", 8))
                 else:
                     item.setFont(QFont("Consolas", 9))
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, audit_index)
                 self.audit_table.setItem(table_row, column, item)
+
+    def _render_partial_match_summary(
+        self,
+        report: BenchmarkReport,
+        rows,
+        k: int,
+    ) -> None:
+        if rows:
+            count = len(rows)
+            heuristic_pos = (
+                sum(
+                    row.heuristic_max_pos_match[k] >= PARTIAL_MATCH_THRESHOLD
+                    for row in rows
+                )
+                / count
+            )
+            heuristic_set = (
+                sum(
+                    row.heuristic_max_multiset_match[k]
+                    >= PARTIAL_MATCH_THRESHOLD
+                    for row in rows
+                )
+                / count
+            )
+            ml_pos = (
+                sum(
+                    row.ml_max_pos_match[k] >= PARTIAL_MATCH_THRESHOLD
+                    for row in rows
+                )
+                / count
+            )
+            ml_set = (
+                sum(
+                    row.ml_max_multiset_match[k] >= PARTIAL_MATCH_THRESHOLD
+                    for row in rows
+                )
+                / count
+            )
+        else:
+            heuristic_pos = heuristic_set = ml_pos = ml_set = 0.0
+        uniform_metrics = report.results["uniform_random"]
+        self.partial_match_summary.setText(
+            f"PartialMatch@2 (K={k}) vs uniform baseline — Positional: "
+            f"Heuristic {100 * heuristic_pos:.2f}% · Statistical ML "
+            f"{100 * ml_pos:.2f}% · Random approx {100 * uniform_metrics.best_pos_match_at_k[k]:.2f}%"
+            f"  |  Unordered multiset: Heuristic {100 * heuristic_set:.2f}% · "
+            f"Statistical ML {100 * ml_set:.2f}% · Random approx "
+            f"{100 * uniform_metrics.best_multiset_match_at_k[k]:.2f}%"
+        )
 
     def _populate_audit_table(self) -> None:
         if self._current_run is not None:
@@ -1035,9 +1144,11 @@ class BenchmarkTab(QWidget):
             f"Historical draws available before this draw: {prior_count}\n\n"
             f"Heuristic rank: {audit_row.heuristic_rank}\n"
             f"Heuristic Hit@{k}: {'Yes' if audit_row.heuristic_hit_k[k] else 'No'}\n"
+            f"Heuristic Max Pos/Set match: {audit_row.heuristic_max_pos_match[k]} / {audit_row.heuristic_max_multiset_match[k]}\n"
             f"Heuristic Top-10: {', '.join(audit_row.heuristic_top_10)}\n\n"
             f"Statistical ML rank: {audit_row.ml_rank}\n"
             f"Statistical ML Hit@{k}: {'Yes' if audit_row.ml_hit_k[k] else 'No'}\n"
+            f"Statistical ML Max Pos/Set match: {audit_row.ml_max_pos_match[k]} / {audit_row.ml_max_multiset_match[k]}\n"
             f"Statistical ML Top-10: {', '.join(audit_row.ml_top_10)}\n\n"
             "Strict prior-only context: only records with "
             "draw_date < target_date were used to score this draw."
@@ -1066,6 +1177,7 @@ class BenchmarkTab(QWidget):
         self.comparison_table.clearContents()
         self.audit_table.setRowCount(0)
         self.audit_summary.setText("Run a benchmark to inspect historical draws.")
+        self.partial_match_summary.setText(self.PARTIAL_MATCH_SUMMARY_DEFAULT)
         self.audit_filter.clear()
         self.audit_hits_only.setChecked(False)
         self.report_console.clear()
@@ -1084,6 +1196,7 @@ class BenchmarkTab(QWidget):
         self.export_button.setEnabled(False)
         self.export_audit_button.setEnabled(False)
         self.status_label.setText("No benchmark run yet")
+        self.clear_analysis()
 
     def show_error(self, message: str) -> None:
         self.status_label.setText(f"Benchmark failed: {message}")
@@ -1129,8 +1242,12 @@ class BenchmarkTab(QWidget):
             "actual_3up",
             "heuristic_rank",
             f"heuristic_hit_at_{k}",
+            "heuristic_max_pos_match",
+            "heuristic_max_multiset_match",
             "ml_rank",
             f"ml_hit_at_{k}",
+            "ml_max_pos_match",
+            "ml_max_multiset_match",
             "heuristic_top_10",
             "ml_top_10",
         )
@@ -1145,8 +1262,12 @@ class BenchmarkTab(QWidget):
                             "actual_3up": row.actual_3up,
                             "heuristic_rank": row.heuristic_rank,
                             f"heuristic_hit_at_{k}": row.heuristic_hit_k[k],
+                            "heuristic_max_pos_match": row.heuristic_max_pos_match[k],
+                            "heuristic_max_multiset_match": row.heuristic_max_multiset_match[k],
                             "ml_rank": row.ml_rank,
                             f"ml_hit_at_{k}": row.ml_hit_k[k],
+                            "ml_max_pos_match": row.ml_max_pos_match[k],
+                            "ml_max_multiset_match": row.ml_max_multiset_match[k],
                             "heuristic_top_10": ", ".join(row.heuristic_top_10),
                             "ml_top_10": ", ".join(row.ml_top_10),
                         }

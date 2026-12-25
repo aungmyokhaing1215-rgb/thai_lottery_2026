@@ -8,7 +8,7 @@ import argparse
 import math
 import re
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -19,6 +19,9 @@ TOP_K_VALUES = (10, 25, 50, 100)
 CODE_COUNT = 1000
 MODEL_NAMES = ("uniform_random", "heuristic", "statistical_ml")
 MIN_SUBPERIOD_OBSERVATIONS = 10
+PARTIAL_MATCH_THRESHOLD = 2
+UNIFORM_POSITIONAL_MATCH2_PROBABILITY = 0.028
+UNIFORM_MULTISET_MATCH2_PROBABILITY = 0.17713
 RecordValue = Tuple[date, int]
 
 
@@ -29,6 +32,8 @@ class ModelMetrics:
     brier_score: float
     z_scores: Dict[int, float]
     p_values: Dict[int, float]
+    best_pos_match_at_k: Dict[int, float] = field(default_factory=dict)
+    best_multiset_match_at_k: Dict[int, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,10 @@ class AuditRow:
     ml_hit_k: Dict[int, bool]
     heuristic_top_10: Tuple[str, ...]
     ml_top_10: Tuple[str, ...]
+    heuristic_max_pos_match: Dict[int, int] = field(default_factory=dict)
+    heuristic_max_multiset_match: Dict[int, int] = field(default_factory=dict)
+    ml_max_pos_match: Dict[int, int] = field(default_factory=dict)
+    ml_max_multiset_match: Dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -148,6 +157,59 @@ class _History:
         self.recent.append(record)
         for position, digit in enumerate(f"{code:03d}"):
             self.recent_position_digits[position][digit] += 1
+
+
+def _require_3up_code(code: object) -> str:
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{3}", code):
+        raise ValueError("3UP codes must be three decimal digits.")
+    return code
+
+
+def positional_match_count(code_a: str, code_b: str) -> int:
+    """Count same-position digit matches (0..3) between two 3UP codes."""
+    left = _require_3up_code(code_a)
+    right = _require_3up_code(code_b)
+    return sum(a == b for a, b in zip(left, right))
+
+
+def multiset_overlap_count(code_a: str, code_b: str) -> int:
+    """Count unordered digit overlap (0..3) via Counter intersection sum."""
+    left = _require_3up_code(code_a)
+    right = _require_3up_code(code_b)
+    return sum((Counter(left) & Counter(right)).values())
+
+
+def _best_partial_matches(
+    ranked_codes: Sequence[int],
+    actual_code: int,
+) -> Tuple[Dict[int, int], Dict[int, int]]:
+    actual_text = f"{actual_code:03d}"
+    max_k = max(TOP_K_VALUES)
+    best_pos_match: Dict[int, int] = {}
+    best_multiset_match: Dict[int, int] = {}
+    running_pos = 0
+    running_multiset = 0
+    for rank_index, code in enumerate(ranked_codes[:max_k], start=1):
+        code_text = f"{code:03d}"
+        running_pos = max(
+            running_pos,
+            positional_match_count(code_text, actual_text),
+        )
+        running_multiset = max(
+            running_multiset,
+            multiset_overlap_count(code_text, actual_text),
+        )
+        if rank_index in TOP_K_VALUES:
+            best_pos_match[rank_index] = running_pos
+            best_multiset_match[rank_index] = running_multiset
+    return best_pos_match, best_multiset_match
+
+
+def _uniform_partial_match_rate(
+    k: int,
+    single_candidate_probability: float,
+) -> float:
+    return 1.0 - (1.0 - single_candidate_probability) ** k
 
 
 def _as_record(row: Mapping[str, object]) -> RecordValue:
@@ -623,6 +685,12 @@ def walk_forward_benchmark(
     }
     log_loss = {name: 0.0 for name in MODEL_NAMES[1:]}
     brier_score = {name: 0.0 for name in MODEL_NAMES[1:]}
+    pos_match_hits: Dict[str, Dict[int, int]] = {
+        name: {k: 0 for k in TOP_K_VALUES} for name in MODEL_NAMES[1:]
+    }
+    multiset_match_hits: Dict[str, Dict[int, int]] = {
+        name: {k: 0 for k in TOP_K_VALUES} for name in MODEL_NAMES[1:]
+    }
     audit_rows: List[AuditRow] = []
 
     for target_date, target_code in records[min_history:]:
@@ -633,6 +701,7 @@ def walk_forward_benchmark(
             "statistical_ml": _probabilities(_statistical_log_scores(state)),
         }
         ranked_codes: Dict[str, List[int]] = {}
+        partial_matches: Dict[str, Tuple[Dict[int, int], Dict[int, int]]] = {}
         for name, probabilities in distributions.items():
             ranked = sorted(
                 range(CODE_COUNT),
@@ -642,6 +711,18 @@ def walk_forward_benchmark(
             target_rank = ranked.index(target_code)
             for k in TOP_K_VALUES:
                 hits[name][k] += int(target_rank < k)
+            best_pos_match, best_multiset_match = _best_partial_matches(
+                ranked,
+                target_code,
+            )
+            partial_matches[name] = (best_pos_match, best_multiset_match)
+            for k in TOP_K_VALUES:
+                pos_match_hits[name][k] += int(
+                    best_pos_match[k] >= PARTIAL_MATCH_THRESHOLD
+                )
+                multiset_match_hits[name][k] += int(
+                    best_multiset_match[k] >= PARTIAL_MATCH_THRESHOLD
+                )
             actual_probability = probabilities[target_code]
             log_loss[name] -= math.log(actual_probability)
             brier_score[name] += (
@@ -651,6 +732,10 @@ def walk_forward_benchmark(
             )
         heuristic_rank = ranked_codes["heuristic"].index(target_code) + 1
         ml_rank = ranked_codes["statistical_ml"].index(target_code) + 1
+        heuristic_max_pos_match, heuristic_max_multiset_match = partial_matches[
+            "heuristic"
+        ]
+        ml_max_pos_match, ml_max_multiset_match = partial_matches["statistical_ml"]
         audit_rows.append(
             AuditRow(
                 draw_date=target_date,
@@ -667,6 +752,10 @@ def walk_forward_benchmark(
                 ml_top_10=tuple(
                     f"{code:03d}" for code in ranked_codes["statistical_ml"][:10]
                 ),
+                heuristic_max_pos_match=heuristic_max_pos_match,
+                heuristic_max_multiset_match=heuristic_max_multiset_match,
+                ml_max_pos_match=ml_max_pos_match,
+                ml_max_multiset_match=ml_max_multiset_match,
             )
         )
         state.add((target_date, target_code), rolling_window)
@@ -680,6 +769,20 @@ def walk_forward_benchmark(
         brier_score=uniform_brier,
         z_scores={k: 0.0 for k in TOP_K_VALUES},
         p_values={k: 1.0 for k in TOP_K_VALUES},
+        best_pos_match_at_k={
+            k: _uniform_partial_match_rate(
+                k,
+                UNIFORM_POSITIONAL_MATCH2_PROBABILITY,
+            )
+            for k in TOP_K_VALUES
+        },
+        best_multiset_match_at_k={
+            k: _uniform_partial_match_rate(
+                k,
+                UNIFORM_MULTISET_MATCH2_PROBABILITY,
+            )
+            for k in TOP_K_VALUES
+        },
     )
     for name in MODEL_NAMES[1:]:
         rates = {k: hits[name][k] / observations for k in TOP_K_VALUES}
@@ -699,6 +802,14 @@ def walk_forward_benchmark(
             brier_score=brier_score[name] / observations,
             z_scores=z_scores,
             p_values=p_values,
+            best_pos_match_at_k={
+                k: pos_match_hits[name][k] / observations
+                for k in TOP_K_VALUES
+            },
+            best_multiset_match_at_k={
+                k: multiset_match_hits[name][k] / observations
+                for k in TOP_K_VALUES
+            },
         )
 
     return BenchmarkReport(
@@ -873,6 +984,36 @@ def format_report(report: BenchmarkReport) -> str:
             lines.append(
                 f"  {name}: {100 * metrics.hit_rates[k]:.2f}% | "
                 f"{metrics.log_loss:.4f} | {metrics.brier_score:.4f} | {note}"
+            )
+
+    lines.extend(
+        [
+            "",
+            (
+                "PartialMatch@2 (baseline comparison only; not a prediction claim): "
+                "share of draws where any Top-K code shares at least 2 digits "
+                "with the actual 3UP."
+            ),
+            (
+                "Positional = same digit position; multiset = unordered digit "
+                "overlap. The uniform reference is approximate and assumes "
+                "independent random candidates."
+            ),
+        ]
+    )
+    uniform_metrics = report.results["uniform_random"]
+    for k in TOP_K_VALUES:
+        lines.append(
+            f"  K={k} | uniform approx: positional "
+            f"{100 * uniform_metrics.best_pos_match_at_k[k]:.2f}% | multiset "
+            f"{100 * uniform_metrics.best_multiset_match_at_k[k]:.2f}%"
+        )
+        for name in MODEL_NAMES[1:]:
+            metrics = report.results[name]
+            lines.append(
+                f"    {name}: positional "
+                f"{100 * metrics.best_pos_match_at_k[k]:.2f}% | multiset "
+                f"{100 * metrics.best_multiset_match_at_k[k]:.2f}%"
             )
 
     nominal_signal = any(
