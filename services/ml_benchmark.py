@@ -40,6 +40,7 @@ DIGIT_RANKER_FACTORIES = {
     "catboost": CatBoostDigitRanker,
 }
 MIN_SUBPERIOD_OBSERVATIONS = 10
+MIN_BENCHMARK_OBSERVATIONS = 30
 PARTIAL_MATCH_THRESHOLD = 2
 UNIFORM_POSITIONAL_MATCH2_PROBABILITY = 0.028
 UNIFORM_MULTISET_MATCH2_PROBABILITY = 0.17713
@@ -87,6 +88,23 @@ class AuditRow:
     logistic_max_pos_match: Dict[int, int] = field(default_factory=dict)
     logistic_max_multiset_match: Dict[int, int] = field(default_factory=dict)
     logistic_top_10: Tuple[str, ...] = ()
+    random_forest_rank: int = 0
+    random_forest_hit_k: Dict[int, bool] = field(default_factory=dict)
+    random_forest_max_pos_match: Dict[int, int] = field(default_factory=dict)
+    random_forest_max_multiset_match: Dict[int, int] = field(
+        default_factory=dict
+    )
+    random_forest_top_10: Tuple[str, ...] = ()
+    xgboost_rank: int = 0
+    xgboost_hit_k: Dict[int, bool] = field(default_factory=dict)
+    xgboost_max_pos_match: Dict[int, int] = field(default_factory=dict)
+    xgboost_max_multiset_match: Dict[int, int] = field(default_factory=dict)
+    xgboost_top_10: Tuple[str, ...] = ()
+    catboost_rank: int = 0
+    catboost_hit_k: Dict[int, bool] = field(default_factory=dict)
+    catboost_max_pos_match: Dict[int, int] = field(default_factory=dict)
+    catboost_max_multiset_match: Dict[int, int] = field(default_factory=dict)
+    catboost_top_10: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,6 +178,15 @@ class PeriodDriftRow:
     heuristic_brier: Optional[float]
     ml_brier: Optional[float]
     status: str
+    random_forest_hit_10: Optional[float] = None
+    random_forest_log_loss: Optional[float] = None
+    random_forest_brier: Optional[float] = None
+    xgboost_hit_10: Optional[float] = None
+    xgboost_log_loss: Optional[float] = None
+    xgboost_brier: Optional[float] = None
+    catboost_hit_10: Optional[float] = None
+    catboost_log_loss: Optional[float] = None
+    catboost_brier: Optional[float] = None
 
 
 class _History:
@@ -1127,6 +1154,19 @@ def walk_forward_benchmark(
         logistic_max_pos_match, logistic_max_multiset_match = partial_matches[
             "logistic_ml"
         ]
+        extra_audit_fields: Dict[str, object] = {}
+        for name in EXTRA_MODEL_NAMES:
+            extra_rank = ranked_codes[name].index(target_code) + 1
+            extra_pos, extra_multiset = partial_matches[name]
+            extra_audit_fields[f"{name}_rank"] = extra_rank
+            extra_audit_fields[f"{name}_hit_k"] = {
+                k: extra_rank <= k for k in TOP_K_VALUES
+            }
+            extra_audit_fields[f"{name}_max_pos_match"] = extra_pos
+            extra_audit_fields[f"{name}_max_multiset_match"] = extra_multiset
+            extra_audit_fields[f"{name}_top_10"] = tuple(
+                f"{code:03d}" for code in ranked_codes[name][:10]
+            )
         audit_rows.append(
             AuditRow(
                 draw_date=target_date,
@@ -1156,6 +1196,7 @@ def walk_forward_benchmark(
                 logistic_top_10=tuple(
                     f"{code:03d}" for code in ranked_codes["logistic_ml"][:10]
                 ),
+                **extra_audit_fields,
             )
         )
         state.add((target_date, target_code), rolling_window)
@@ -1255,7 +1296,7 @@ def subperiod_drift_check(
         period_bounds.append((period_start, period_end))
         period_start = period_end + 1
 
-    period_data: Dict[int, Dict[str, float]] = {
+    period_data: Dict[int, Dict[str, object]] = {
         start_year: {
             "observations": 0,
             "heuristic_hits": 0,
@@ -1264,6 +1305,10 @@ def subperiod_drift_check(
             "statistical_ml_log_loss": 0.0,
             "heuristic_brier": 0.0,
             "statistical_ml_brier": 0.0,
+            "extra": {
+                name: {"hits": 0, "log_loss": 0.0, "brier": 0.0}
+                for name in EXTRA_MODEL_NAMES
+            },
         }
         for start_year, _ in period_bounds
     }
@@ -1277,8 +1322,15 @@ def subperiod_drift_check(
     initial_count = min(min_history, len(records))
     for record in records[:initial_count]:
         state.add(record, rolling_window)
+    extra_scores = _precompute_extra_ranker_scores(
+        records,
+        initial_count,
+        rolling_window,
+    )
 
-    for target_date, target_code in records[initial_count:]:
+    for target_offset, (target_date, target_code) in enumerate(
+        records[initial_count:]
+    ):
         probabilities = {
             "heuristic": _probabilities(
                 _heuristic_log_scores(state, target_date)
@@ -1306,6 +1358,23 @@ def subperiod_drift_check(
                 - 2 * probability
                 + 1
             )
+        for name in EXTRA_MODEL_NAMES:
+            model_probabilities = _probabilities(
+                extra_scores[name][target_offset]
+            )
+            target_rank = sorted(
+                range(CODE_COUNT),
+                key=lambda code: (-model_probabilities[code], code),
+            ).index(target_code)
+            probability = model_probabilities[target_code]
+            bucket = target_period["extra"][name]
+            bucket["hits"] += int(target_rank < 10)
+            bucket["log_loss"] += -math.log(probability)
+            bucket["brier"] += (
+                sum(value * value for value in model_probabilities)
+                - 2 * probability
+                + 1
+            )
         state.add((target_date, target_code), rolling_window)
 
     drift_rows: List[PeriodDriftRow] = []
@@ -1326,6 +1395,19 @@ def subperiod_drift_check(
             ml_log_loss = None
             heuristic_brier = None
             ml_brier = None
+        extra_kwargs: Dict[str, Optional[float]] = {}
+        for name in EXTRA_MODEL_NAMES:
+            bucket = data["extra"][name]
+            if observations:
+                extra_kwargs[f"{name}_hit_10"] = bucket["hits"] / observations
+                extra_kwargs[f"{name}_log_loss"] = (
+                    bucket["log_loss"] / observations
+                )
+                extra_kwargs[f"{name}_brier"] = bucket["brier"] / observations
+            else:
+                extra_kwargs[f"{name}_hit_10"] = None
+                extra_kwargs[f"{name}_log_loss"] = None
+                extra_kwargs[f"{name}_brier"] = None
         drift_rows.append(
             PeriodDriftRow(
                 period_label=f"{start_year}–{end_year}",
@@ -1344,12 +1426,14 @@ def subperiod_drift_check(
                     if observations >= MIN_SUBPERIOD_OBSERVATIONS
                     else "insufficient_data"
                 ),
+                **extra_kwargs,
             )
         )
     return tuple(drift_rows)
 
 
 def format_report(report: BenchmarkReport) -> str:
+    sample_sufficient = report.observations >= MIN_BENCHMARK_OBSERVATIONS
     lines = [
         "EXPERIMENTAL 3UP WALK-FORWARD BENCHMARK",
         "Historical ranking test only; not a prediction or gambling advice.",
@@ -1359,22 +1443,39 @@ def format_report(report: BenchmarkReport) -> str:
             f"each score used only earlier draws after an initial "
             f"{report.min_history}-draw history."
         ),
-        (
-            "Rankers: uniform random reference; heuristic using prior code "
-            "frequency, rolling digit counts, lagged code, month and day; "
-            "smoothed empirical lag-1 transitions plus positional digit classes."
-        ),
-        (
-            "Hit@K | Log-loss (lower is better) | Multiclass Brier "
-            "(lower is better; uniform = 0.999)"
-        ),
     ]
+    if not sample_sufficient:
+        lines.append(
+            f"INSUFFICIENT EVALUATION DRAWS: {report.observations} held-out "
+            f"draws (< {MIN_BENCHMARK_OBSERVATIONS}); no model verdict is "
+            "issued. A model must be tested across many prior draws before it "
+            "can be judged."
+        )
+    lines.extend(
+        [
+            (
+                "Rankers: uniform random reference; heuristic using prior code "
+                "frequency, rolling digit counts, lagged code, month and day; "
+                "smoothed empirical lag-1 transitions plus positional digit "
+                "classes; online logistic; Random Forest; XGBoost; CatBoost."
+            ),
+            (
+                "Hit@K | Log-loss (lower is better) | Multiclass Brier "
+                "(lower is better; uniform = 0.999)"
+            ),
+        ]
+    )
     for k in TOP_K_VALUES:
         lines.append(f"\nK={k} (uniform expected Hit@K: {100 * k / CODE_COUNT:.2f}%)")
         for name in MODEL_NAMES:
             metrics = report.results[name]
             if name == "uniform_random":
                 note = "reference"
+            elif not sample_sufficient:
+                note = (
+                    "verdict unavailable: insufficient held-out draws "
+                    f"(need >= {MIN_BENCHMARK_OBSERVATIONS})"
+                )
             elif abs(metrics.z_scores[k]) <= 1.96:
                 note = (
                     "inconclusive: within approx. 95% random variance "
@@ -1449,7 +1550,14 @@ def format_report(report: BenchmarkReport) -> str:
         for name in MODEL_NAMES[1:]
         for k in TOP_K_VALUES
     )
-    if nominal_above:
+    if not sample_sufficient:
+        conclusion = (
+            f"Conclusion: insufficient held-out draws ({report.observations} < "
+            f"{MIN_BENCHMARK_OBSERVATIONS}); no model can be judged yet. "
+            "Evaluate each model across many chronological draws before "
+            "deciding."
+        )
+    elif nominal_above:
         conclusion = (
             "Conclusion: at least one ranker shows a nominal uncorrected "
             "above-chance deviation; this is exploratory, uncorrected for "
@@ -1544,6 +1652,20 @@ def format_drift_report(rows: Sequence[PeriodDriftRow]) -> str:
             f"{display_metric(row.ml_log_loss)} | "
             f"{display_metric(row.heuristic_brier)} | "
             f"{display_metric(row.ml_brier)} | {row.status}"
+        )
+        lines.append(
+            "  Random Forest: Hit@10="
+            f"{display_rate(row.random_forest_hit_10)} "
+            f"Log-loss={display_metric(row.random_forest_log_loss)} "
+            f"Brier={display_metric(row.random_forest_brier)} | "
+            "XGBoost: Hit@10="
+            f"{display_rate(row.xgboost_hit_10)} "
+            f"Log-loss={display_metric(row.xgboost_log_loss)} "
+            f"Brier={display_metric(row.xgboost_brier)} | "
+            "CatBoost: Hit@10="
+            f"{display_rate(row.catboost_hit_10)} "
+            f"Log-loss={display_metric(row.catboost_log_loss)} "
+            f"Brier={display_metric(row.catboost_brier)}"
         )
     return "\n".join(lines)
 

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from services.ml_benchmark import (
     CODE_COUNT,
+    MIN_BENCHMARK_OBSERVATIONS,
     MODEL_NAMES,
     PARTIAL_MATCH_THRESHOLD,
     TOP_K_VALUES,
@@ -202,6 +203,15 @@ class BenchmarkTab(QWidget):
         "Heuristic Brier",
         "ML Brier",
         "Status",
+        "RF Hit@10 (%)",
+        "RF Log-loss",
+        "RF Brier",
+        "XGB Hit@10 (%)",
+        "XGB Log-loss",
+        "XGB Brier",
+        "CatBoost Hit@10 (%)",
+        "CatBoost Log-loss",
+        "CatBoost Brier",
     ]
 
     def __init__(self) -> None:
@@ -282,6 +292,7 @@ class BenchmarkTab(QWidget):
         self.date_range_kpi = self._kpi_card("DATE RANGE", "—")
         self.date_range_kpi.value_label.setObjectName("dateRangeValue")
         self.date_range_kpi.value_label.setWordWrap(False)
+        self.date_range_kpi.setMinimumWidth(290)
         self.date_range_kpi.layout().setContentsMargins(8, 8, 8, 8)
         self.heuristic_kpi = self._kpi_card("HEURISTIC BEST HIT@K", "—")
         self.ml_kpi = self._kpi_card("ML BEST HIT@K", "—")
@@ -343,7 +354,9 @@ class BenchmarkTab(QWidget):
         page_layout.addWidget(self.comparison_table)
         self.comparison_note = QLabel(
             "PartialMatch@2 columns are baseline comparisons only — not "
-            "prediction claims. Uniform rows show approximate references."
+            "prediction claims. Uniform rows show approximate references. "
+            f"A model verdict requires at least {MIN_BENCHMARK_OBSERVATIONS} "
+            "held-out draws; single or few draws are never a verdict."
         )
         self.comparison_note.setObjectName("muted")
         self.comparison_note.setWordWrap(True)
@@ -502,7 +515,28 @@ class BenchmarkTab(QWidget):
         )
         self._set_column_widths(
             self.drift_table,
-            (115, 230, 85, 165, 145, 165, 155, 140, 135, 120, 175),
+            (
+                115,
+                230,
+                85,
+                165,
+                145,
+                165,
+                155,
+                140,
+                135,
+                120,
+                175,
+                115,
+                105,
+                95,
+                115,
+                105,
+                95,
+                135,
+                105,
+                95,
+            ),
             fixed_columns=tuple(range(len(self.DRIFT_COLUMNS))),
         )
         page_layout.addWidget(self.drift_table, 1)
@@ -923,6 +957,15 @@ class BenchmarkTab(QWidget):
                 metric(drift.heuristic_brier),
                 metric(drift.ml_brier),
                 drift.status,
+                percentage(drift.random_forest_hit_10),
+                metric(drift.random_forest_log_loss),
+                metric(drift.random_forest_brier),
+                percentage(drift.xgboost_hit_10),
+                metric(drift.xgboost_log_loss),
+                metric(drift.xgboost_brier),
+                percentage(drift.catboost_hit_10),
+                metric(drift.catboost_log_loss),
+                metric(drift.catboost_brier),
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -934,7 +977,8 @@ class BenchmarkTab(QWidget):
                 self.drift_table.setItem(row_index, column, item)
         self.drift_status_label.setText(
             f"{len(drift_rows)} chronological period(s); "
-            "Hit@10 is compared with the uniform 1.00% reference."
+            "Hit@10 is compared with the uniform 1.00% reference. "
+            "Tree/boosting columns use the same strictly prior-only periods."
         )
 
     def display_watchlist(self, watchlist: NextDrawWatchlist) -> None:
@@ -1118,7 +1162,13 @@ class BenchmarkTab(QWidget):
         self._reset_analyst()
 
     @staticmethod
+    def _has_sufficient_sample(report: BenchmarkReport) -> bool:
+        return report.observations >= MIN_BENCHMARK_OBSERVATIONS
+
+    @staticmethod
     def _nominal_direction(report: BenchmarkReport) -> Optional[str]:
+        if report.observations < MIN_BENCHMARK_OBSERVATIONS:
+            return None
         has_above = False
         has_below = False
         for model_name in MODEL_NAMES[1:]:
@@ -1141,6 +1191,8 @@ class BenchmarkTab(QWidget):
 
     @classmethod
     def _conclusion_label(cls, report: BenchmarkReport) -> str:
+        if not cls._has_sufficient_sample(report):
+            return "INSUFFICIENT DRAWS"
         direction = cls._nominal_direction(report)
         if direction == "above":
             return "NOMINAL ABOVE"
@@ -1149,16 +1201,29 @@ class BenchmarkTab(QWidget):
         return "INCONCLUSIVE"
 
     def _set_conclusion(self, report: BenchmarkReport) -> None:
-        direction = self._nominal_direction(report)
-        if direction == "above":
-            text = "NOMINAL ABOVE CHANCE"
-            state = "nominal"
-        elif direction == "below":
-            text = "NOMINAL BELOW CHANCE"
+        base_tooltip = (
+            "Nominal p-values are not corrected for multiple comparisons; "
+            "results are exploratory, not predictive."
+        )
+        if not self._has_sufficient_sample(report):
+            text = "INSUFFICIENT DRAWS"
             state = "inconclusive"
+            self.conclusion_kpi.value_label.setToolTip(
+                f"{base_tooltip} Need at least {MIN_BENCHMARK_OBSERVATIONS} "
+                "held-out draws before judging any model."
+            )
         else:
-            text = "INCONCLUSIVE"
-            state = "inconclusive"
+            direction = self._nominal_direction(report)
+            if direction == "above":
+                text = "NOMINAL ABOVE CHANCE"
+                state = "nominal"
+            elif direction == "below":
+                text = "NOMINAL BELOW CHANCE"
+                state = "inconclusive"
+            else:
+                text = "INCONCLUSIVE"
+                state = "inconclusive"
+            self.conclusion_kpi.value_label.setToolTip(base_tooltip)
         self.conclusion_kpi.value_label.setText(text)
         self.conclusion_kpi.value_label.setProperty("state", state)
         self.conclusion_kpi.value_label.style().unpolish(
@@ -1180,6 +1245,7 @@ class BenchmarkTab(QWidget):
             "Descriptive baseline comparison only — not a prediction claim."
         )
         row = 0
+        sample_sufficient = self._has_sufficient_sample(report)
         for k in TOP_K_VALUES:
             expected = 100 * k / CODE_COUNT
             for model_name in MODEL_NAMES:
@@ -1188,6 +1254,8 @@ class BenchmarkTab(QWidget):
                 delta = hit - expected
                 if model_name == "uniform_random":
                     status = "UNIFORM REFERENCE"
+                elif not sample_sufficient:
+                    status = "INSUFFICIENT DRAWS"
                 elif metrics.p_values[k] < 0.05:
                     if metrics.z_scores[k] > 0:
                         status = "NOMINAL ABOVE CHANCE (uncorrected)"
@@ -1228,6 +1296,18 @@ class BenchmarkTab(QWidget):
                     if (
                         column == 12
                         and model_name != "uniform_random"
+                        and not sample_sufficient
+                    ):
+                        item.setToolTip(
+                            f"Only {report.observations} held-out draws "
+                            f"(< {MIN_BENCHMARK_OBSERVATIONS}); no model "
+                            "verdict yet. Test across many draws before "
+                            "judging a model."
+                        )
+                    if (
+                        column == 12
+                        and model_name != "uniform_random"
+                        and sample_sufficient
                         and metrics.p_values[k] < 0.05
                     ):
                         item.setToolTip(
@@ -1392,12 +1472,30 @@ class BenchmarkTab(QWidget):
             f"Statistical ML Hit@{k}: {'Yes' if audit_row.ml_hit_k[k] else 'No'}\n"
             f"Statistical ML Max Pos/Set match: {audit_row.ml_max_pos_match[k]} / {audit_row.ml_max_multiset_match[k]}\n"
             f"Statistical ML Top-10: {', '.join(audit_row.ml_top_10)}\n\n"
+            f"Logistic ML rank: {audit_row.logistic_rank}\n"
+            f"Logistic ML Hit@{k}: {'Yes' if audit_row.logistic_hit_k[k] else 'No'}\n"
+            f"Logistic ML Top-10: {', '.join(audit_row.logistic_top_10)}\n\n"
+            f"Random Forest rank: {audit_row.random_forest_rank} | "
+            f"Hit@{k}: {'Yes' if audit_row.random_forest_hit_k[k] else 'No'} | "
+            f"Max Pos/Set: {audit_row.random_forest_max_pos_match[k]} / "
+            f"{audit_row.random_forest_max_multiset_match[k]}\n"
+            f"Random Forest Top-10: {', '.join(audit_row.random_forest_top_10)}\n\n"
+            f"XGBoost rank: {audit_row.xgboost_rank} | "
+            f"Hit@{k}: {'Yes' if audit_row.xgboost_hit_k[k] else 'No'} | "
+            f"Max Pos/Set: {audit_row.xgboost_max_pos_match[k]} / "
+            f"{audit_row.xgboost_max_multiset_match[k]}\n"
+            f"XGBoost Top-10: {', '.join(audit_row.xgboost_top_10)}\n\n"
+            f"CatBoost rank: {audit_row.catboost_rank} | "
+            f"Hit@{k}: {'Yes' if audit_row.catboost_hit_k[k] else 'No'} | "
+            f"Max Pos/Set: {audit_row.catboost_max_pos_match[k]} / "
+            f"{audit_row.catboost_max_multiset_match[k]}\n"
+            f"CatBoost Top-10: {', '.join(audit_row.catboost_top_10)}\n\n"
             "Strict prior-only context: only records with "
             "draw_date < target_date were used to score this draw."
         )
         dialog = QDialog(self)
         dialog.setWindowTitle("Historical draw audit")
-        dialog.resize(620, 410)
+        dialog.resize(620, 620)
         dialog_layout = QVBoxLayout(dialog)
         details_view = QPlainTextEdit()
         details_view.setReadOnly(True)

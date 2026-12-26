@@ -91,7 +91,11 @@ model trained before each block. It uses an expanding-window walk-forward
 evaluation: every tested draw is scored using only earlier draws, and learned
 models are updated only after the draw has been scored. It is an experiment,
 not a prediction feature or gambling advice, and a historical result does not
-imply future performance.
+imply future performance. A model is never judged from a single draw or a very
+small sample: at least 30 held-out draws are required before any nominal
+above/below/inconclusive verdict is shown; fewer draws display
+`INSUFFICIENT DRAWS` and the report/analyst state that no model verdict can be
+made yet.
 
 After setting up the database, run:
 

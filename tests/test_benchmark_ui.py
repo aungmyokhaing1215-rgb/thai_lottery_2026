@@ -14,6 +14,7 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QSizePolicy
 
 from services.ml_benchmark import (
+    MIN_BENCHMARK_OBSERVATIONS,
     MODEL_NAMES,
     TOP_K_VALUES,
     build_next_draw_watchlist,
@@ -576,6 +577,9 @@ class BenchmarkUiTests(unittest.TestCase):
             tab.drift_table.item(0, 10).foreground().color().name(),
             "#fbbf24",
         )
+        self.assertEqual(tab.drift_table.columnCount(), 20)
+        for column in range(11, 20):
+            self.assertNotEqual(tab.drift_table.item(0, column).text(), "")
         self.assertIn("1 chronological period", tab.drift_status_label.text())
         self.assertEqual(
             tab.drift_table.horizontalScrollBarPolicy(),
@@ -786,7 +790,39 @@ class BenchmarkUiTests(unittest.TestCase):
             )
             for name, metrics in report.results.items()
         }
-        base_report = replace(report, results=neutral_results)
+        insufficient_report = replace(report, results=neutral_results)
+        tab.display_report(
+            insufficient_report,
+            format_report(insufficient_report),
+            (10, 10),
+        )
+        self.assertEqual(
+            tab.conclusion_kpi.value_label.text(),
+            "INSUFFICIENT DRAWS",
+        )
+        heuristic_status = None
+        for row in range(tab.comparison_table.rowCount()):
+            if (
+                tab.comparison_table.item(row, ranker_col).text()
+                == "heuristic"
+                and tab.comparison_table.item(row, k_col).text() == "10"
+            ):
+                heuristic_status = tab.comparison_table.item(row, status_col)
+                break
+        self.assertIsNotNone(heuristic_status)
+        self.assertEqual(heuristic_status.text(), "INSUFFICIENT DRAWS")
+        self.assertIn("no model verdict", heuristic_status.toolTip().lower())
+        self.assertIn(
+            f"insufficient held-out draws ({report.observations} < "
+            f"{MIN_BENCHMARK_OBSERVATIONS})",
+            format_report(insufficient_report),
+        )
+
+        base_report = replace(
+            report,
+            observations=100,
+            results=neutral_results,
+        )
         below_metrics = replace(
             base_report.results["logistic_ml"],
             z_scores={

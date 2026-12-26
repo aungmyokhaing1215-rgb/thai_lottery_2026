@@ -7,7 +7,13 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from services.ml_benchmark import CODE_COUNT, MODEL_NAMES, TOP_K_VALUES, BenchmarkReport
+from services.ml_benchmark import (
+    CODE_COUNT,
+    MIN_BENCHMARK_OBSERVATIONS,
+    MODEL_NAMES,
+    TOP_K_VALUES,
+    BenchmarkReport,
+)
 
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
@@ -29,6 +35,7 @@ Read the benchmark JSON and write a concise Burmese (Myanmar language) analysis 
 
 Rules:
 - Use ONLY numbers from the JSON; never invent numbers.
+- If sample_sufficient is false, say clearly that too few held-out draws exist to judge any model; do not issue a model verdict.
 - Clearly state this is historical exploratory analysis, not a prediction, not gambling advice, and not a win probability.
 - State that p-values are uncorrected for multiple comparisons.
 - If nothing beats the uniform baseline, say so plainly.
@@ -101,8 +108,15 @@ def _nominal_flags(report: BenchmarkReport) -> Dict[str, List[Dict[str, Any]]]:
 
 
 def benchmark_report_payload(report: BenchmarkReport) -> Dict[str, Any]:
-    flags = _nominal_flags(report)
-    if flags["above"]:
+    sample_sufficient = report.observations >= MIN_BENCHMARK_OBSERVATIONS
+    flags = (
+        _nominal_flags(report)
+        if sample_sufficient
+        else {"above": [], "below": []}
+    )
+    if not sample_sufficient:
+        conclusion = "insufficient_draws"
+    elif flags["above"]:
         conclusion = "nominal_above_chance_uncorrected"
     elif flags["below"]:
         conclusion = "nominal_below_chance_no_edge"
@@ -111,6 +125,8 @@ def benchmark_report_payload(report: BenchmarkReport) -> Dict[str, Any]:
     return {
         "title": "Thai 3UP historical walk-forward benchmark (exploratory only)",
         "observations": report.observations,
+        "minimum_held_out_draws": MIN_BENCHMARK_OBSERVATIONS,
+        "sample_sufficient": sample_sufficient,
         "first_test_date": report.first_test_date.isoformat(),
         "last_test_date": report.last_test_date.isoformat(),
         "top_k_values": list(TOP_K_VALUES),
@@ -126,6 +142,11 @@ def benchmark_report_payload(report: BenchmarkReport) -> Dict[str, Any]:
             "Historical exploratory baseline comparison only.",
             "Not a prediction, not gambling advice, and not a win probability.",
             "Nominal p-values are uncorrected for multiple comparisons.",
+            (
+                f"A model must be tested across many prior draws before it can "
+                f"be judged; at least {MIN_BENCHMARK_OBSERVATIONS} held-out "
+                "draws are required for any verdict."
+            ),
         ],
     }
 
@@ -155,20 +176,39 @@ def deterministic_analysis(report: BenchmarkReport) -> str:
             f"MRR {uniform.mrr:.4f}"
         ),
     ]
+    sample_sufficient = report.observations >= MIN_BENCHMARK_OBSERVATIONS
+    if not sample_sufficient:
+        lines.append(
+            f"• သတိပြုရန်: held-out draw {report.observations} ခုသာ ရှိသေးသဖြင့် "
+            f"(အနည်းဆုံး {MIN_BENCHMARK_OBSERVATIONS} ခု လိုအပ်သည်) "
+            "မည်သည့် model ကိုမျှ အကဲမဖြတ်ရသေးပါ။"
+        )
     for name in MODEL_NAMES[1:]:
         metrics = report.results[name]
         label = _RANKER_LABELS.get(name, name)
-        above = [
-            k
-            for k in TOP_K_VALUES
-            if metrics.p_values[k] < 0.05 and metrics.z_scores[k] > 0
-        ]
-        below = [
-            k
-            for k in TOP_K_VALUES
-            if metrics.p_values[k] < 0.05 and metrics.z_scores[k] < 0
-        ]
+        above = (
+            [
+                k
+                for k in TOP_K_VALUES
+                if metrics.p_values[k] < 0.05 and metrics.z_scores[k] > 0
+            ]
+            if sample_sufficient
+            else []
+        )
+        below = (
+            [
+                k
+                for k in TOP_K_VALUES
+                if metrics.p_values[k] < 0.05 and metrics.z_scores[k] < 0
+            ]
+            if sample_sufficient
+            else []
+        )
         notes = []
+        if not sample_sufficient:
+            notes.append(
+                "verdict unavailable: insufficient held-out draws"
+            )
         if above:
             notes.append(
                 "nominal above chance at K="
@@ -192,7 +232,15 @@ def deterministic_analysis(report: BenchmarkReport) -> str:
             f"MRR {metrics.mrr:.4f}; "
             + "; ".join(notes)
         )
-    if payload["conclusion"] == "nominal_above_chance_uncorrected":
+    if payload["conclusion"] == "insufficient_draws":
+        verdict = (
+            f"အကျဉ်းချုပ်: နမူနာအရေအတွက် မလုံလောက်သေးပါ — draw "
+            f"{report.observations} ခုသာ ရှိသေးသဖြင့် (အနည်းဆုံး "
+            f"{MIN_BENCHMARK_OBSERVATIONS} ခု လိုအပ်သည်) model များကို "
+            "အကဲမဖြတ်ရသေးပါ။ draw များစွာပေါ်တွင် စမ်းသပ်ပြီးမှသာ "
+            "ဆုံးဖြတ်သင့်သည်။"
+        )
+    elif payload["conclusion"] == "nominal_above_chance_uncorrected":
         verdict = (
             "အကျဉ်းချုပ်: nominal above-chance deviation ရှိသော်လည်း "
             "multiple comparisons မပြုပြင်ရသေးသဖြင့် exploratory သာဖြစ်ပြီး "

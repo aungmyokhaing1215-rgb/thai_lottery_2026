@@ -2,10 +2,12 @@ import io
 import math
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import date, timedelta
 from unittest.mock import patch
 
 from services.ml_benchmark import (
+    MIN_BENCHMARK_OBSERVATIONS,
     PARTIAL_MATCH_THRESHOLD,
     TOP_K_VALUES,
     UNIFORM_MULTISET_MATCH2_PROBABILITY,
@@ -98,6 +100,9 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(top_k["heuristic"], first_audit.heuristic_top_10)
         self.assertEqual(top_k["statistical_ml"], first_audit.ml_top_10)
         self.assertEqual(top_k["logistic_ml"], first_audit.logistic_top_10)
+        self.assertEqual(top_k["random_forest"], first_audit.random_forest_top_10)
+        self.assertEqual(top_k["xgboost"], first_audit.xgboost_top_10)
+        self.assertEqual(top_k["catboost"], first_audit.catboost_top_10)
         for k in TOP_K_VALUES:
             self.assertEqual(
                 first_audit.heuristic_hit_k[k],
@@ -223,15 +228,38 @@ class BenchmarkTests(unittest.TestCase):
 
         self.assertIn("Log-loss", text)
         self.assertIn("Brier", text)
-        self.assertIn("two-sided p", text)
+        self.assertNotIn("two-sided p", text)
         self.assertIn("not a prediction", text)
-        self.assertIn("multiple comparisons", text)
         self.assertIn("PartialMatch@2", text)
         self.assertIn("baseline comparison only", text)
         self.assertIn("Positional", text)
         self.assertIn("multiset", text)
         self.assertIn("MRR", text)
         self.assertIn("mean reciprocal rank", text.lower())
+        self.assertIn("INSUFFICIENT EVALUATION DRAWS", text)
+        self.assertIn(
+            "verdict unavailable: insufficient held-out draws",
+            text,
+        )
+        self.assertIn(
+            f"insufficient held-out draws ({report.observations} < "
+            f"{MIN_BENCHMARK_OBSERVATIONS})",
+            text,
+        )
+        self.assertNotIn("nominal deviation above chance", text)
+
+    def test_report_issues_nominal_labels_only_with_enough_held_out_draws(self):
+        report = walk_forward_benchmark(_draws(), min_history=4)
+        sufficient = replace(
+            report,
+            observations=MIN_BENCHMARK_OBSERVATIONS,
+        )
+
+        text = format_report(sufficient)
+
+        self.assertNotIn("INSUFFICIENT EVALUATION DRAWS", text)
+        self.assertNotIn("verdict unavailable", text)
+        self.assertIn("two-sided p", text)
         for name in (
             "heuristic",
             "statistical_ml",
@@ -443,6 +471,15 @@ class SubperiodDriftTests(unittest.TestCase):
             self.assertIsNotNone(row.ml_log_loss)
             self.assertIsNotNone(row.heuristic_brier)
             self.assertIsNotNone(row.ml_brier)
+            self.assertIsNotNone(row.random_forest_hit_10)
+            self.assertIsNotNone(row.random_forest_log_loss)
+            self.assertIsNotNone(row.random_forest_brier)
+            self.assertIsNotNone(row.xgboost_hit_10)
+            self.assertIsNotNone(row.xgboost_log_loss)
+            self.assertIsNotNone(row.xgboost_brier)
+            self.assertIsNotNone(row.catboost_hit_10)
+            self.assertIsNotNone(row.catboost_log_loss)
+            self.assertIsNotNone(row.catboost_brier)
 
     def test_drift_is_strictly_prior_only(self):
         rows = _sparse_period_rows()
@@ -521,7 +558,11 @@ class SubperiodDriftTests(unittest.TestCase):
         self.assertIsNone(insufficient[0].ml_log_loss)
         self.assertIsNone(insufficient[0].heuristic_brier)
         self.assertIsNone(insufficient[0].ml_brier)
+        self.assertIsNone(insufficient[0].random_forest_hit_10)
+        self.assertIsNone(insufficient[0].xgboost_log_loss)
+        self.assertIsNone(insufficient[0].catboost_brier)
         self.assertIsNotNone(insufficient[1].heuristic_hit_10)
+        self.assertIsNotNone(insufficient[1].random_forest_hit_10)
 
         text = format_drift_report(insufficient)
         self.assertIn("EXPLORATORY SUB-PERIOD DRIFT CHECK", text)

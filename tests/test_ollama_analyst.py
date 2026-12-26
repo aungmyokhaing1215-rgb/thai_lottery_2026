@@ -4,7 +4,11 @@ from dataclasses import replace
 from datetime import date, timedelta
 from unittest.mock import patch
 
-from services.ml_benchmark import MODEL_NAMES, walk_forward_benchmark
+from services.ml_benchmark import (
+    MIN_BENCHMARK_OBSERVATIONS,
+    MODEL_NAMES,
+    walk_forward_benchmark,
+)
 from services.ollama_analyst import (
     AnalystResult,
     benchmark_report_json,
@@ -54,6 +58,14 @@ class OllamaAnalystTests(unittest.TestCase):
 
         self.assertEqual(payload["observations"], report.observations)
         self.assertEqual(
+            payload["minimum_held_out_draws"],
+            MIN_BENCHMARK_OBSERVATIONS,
+        )
+        self.assertFalse(payload["sample_sufficient"])
+        self.assertEqual(payload["conclusion"], "insufficient_draws")
+        self.assertEqual(payload["nominal_above_chance"], [])
+        self.assertEqual(payload["nominal_below_chance"], [])
+        self.assertEqual(
             payload["first_test_date"],
             report.first_test_date.isoformat(),
         )
@@ -69,12 +81,19 @@ class OllamaAnalystTests(unittest.TestCase):
                 "inconclusive",
                 "nominal_above_chance_uncorrected",
                 "nominal_below_chance_no_edge",
+                "insufficient_draws",
             },
         )
         self.assertNotIn("audit_rows", payload)
         self.assertTrue(
             any(
                 "not a prediction" in caveat.lower()
+                for caveat in payload["caveats"]
+            )
+        )
+        self.assertTrue(
+            any(
+                "at least 30 held-out draws" in caveat
                 for caveat in payload["caveats"]
             )
         )
@@ -91,14 +110,16 @@ class OllamaAnalystTests(unittest.TestCase):
         self.assertIn("Statistical ML", text)
         self.assertIn("Logistic ML", text)
         self.assertIn("prediction", text)
-        self.assertTrue(
-            "nominal above-chance" in text or "INCONCLUSIVE" in text
-        )
+        self.assertIn("အကဲမဖြတ်ရသေးပါ", text)
+        self.assertIn("verdict unavailable: insufficient held-out draws", text)
         self.assertIn(f"{report.results['uniform_random'].log_loss:.4f}", text)
         self.assertTrue(any("\u1000" <= ch <= "\u109f" for ch in text))
 
     def test_deterministic_analysis_labels_below_chance_no_edge(self):
-        report = _sample_report()
+        report = replace(
+            _sample_report(),
+            observations=MIN_BENCHMARK_OBSERVATIONS,
+        )
         neutral_results = {
             name: replace(
                 metrics,
