@@ -12,18 +12,30 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+import numpy as np
+from sklearn.linear_model import SGDClassifier
+
 from db.repository import LotteryRepository
 
 
 TOP_K_VALUES = (10, 25, 50, 100)
 CODE_COUNT = 1000
-MODEL_NAMES = ("uniform_random", "heuristic", "statistical_ml")
+MODEL_NAMES = ("uniform_random", "heuristic", "statistical_ml", "logistic_ml")
 MIN_SUBPERIOD_OBSERVATIONS = 10
 PARTIAL_MATCH_THRESHOLD = 2
 UNIFORM_POSITIONAL_MATCH2_PROBABILITY = 0.028
 UNIFORM_MULTISET_MATCH2_PROBABILITY = 0.17713
 UNIFORM_MRR = sum(1.0 / rank for rank in range(1, CODE_COUNT + 1)) / CODE_COUNT
+LOGISTIC_ALPHA = 0.1
+LOGISTIC_ETA0 = 0.001
+LOGISTIC_BATCH_SIZE = 10
+LOGISTIC_FEATURE_COUNT = 34
 RecordValue = Tuple[date, int]
+
+_CODE_DIGITS = np.array(
+    [[int(digit) for digit in f"{code:03d}"] for code in range(CODE_COUNT)],
+    dtype=int,
+)
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,11 @@ class AuditRow:
     heuristic_max_multiset_match: Dict[int, int] = field(default_factory=dict)
     ml_max_pos_match: Dict[int, int] = field(default_factory=dict)
     ml_max_multiset_match: Dict[int, int] = field(default_factory=dict)
+    logistic_rank: int = 0
+    logistic_hit_k: Dict[int, bool] = field(default_factory=dict)
+    logistic_max_pos_match: Dict[int, int] = field(default_factory=dict)
+    logistic_max_multiset_match: Dict[int, int] = field(default_factory=dict)
+    logistic_top_10: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -85,6 +102,7 @@ class NextDrawWatchlist:
     rolling_observations: int
     heuristic: Tuple[WatchlistCandidate, ...]
     statistical_ml: Tuple[WatchlistCandidate, ...]
+    logistic_ml: Tuple[WatchlistCandidate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -134,6 +152,9 @@ class _History:
         self.transition_totals: Counter = Counter()
         self.recent: Deque[RecordValue] = deque()
         self.recent_position_digits = [Counter(), Counter(), Counter()]
+        self.recent_codes: Counter = Counter()
+        self.last_seen: Dict[int, int] = {}
+        self.position_transition_counts = np.zeros((3, 10, 10), dtype=float)
 
     def add(self, record: RecordValue, rolling_window: int) -> None:
         draw_date, code = record
@@ -142,6 +163,13 @@ class _History:
             following = self.transition_codes.setdefault(previous_code, Counter())
             following[code] += 1
             self.transition_totals[previous_code] += 1
+            previous_digits = f"{previous_code:03d}"
+            for position, digit in enumerate(f"{code:03d}"):
+                self.position_transition_counts[
+                    position,
+                    int(previous_digits[position]),
+                    int(digit),
+                ] += 1
 
         self.codes[code] += 1
         self.total += 1
@@ -152,12 +180,17 @@ class _History:
 
         if len(self.recent) == rolling_window:
             _, old_code = self.recent.popleft()
+            self.recent_codes[old_code] -= 1
+            if self.recent_codes[old_code] == 0:
+                del self.recent_codes[old_code]
             for position, digit in enumerate(f"{old_code:03d}"):
                 self.recent_position_digits[position][digit] -= 1
                 if self.recent_position_digits[position][digit] == 0:
                     del self.recent_position_digits[position][digit]
 
         self.recent.append(record)
+        self.recent_codes[code] += 1
+        self.last_seen[code] = self.total - 1
         for position, digit in enumerate(f"{code:03d}"):
             self.recent_position_digits[position][digit] += 1
 
@@ -476,6 +509,139 @@ def _score_probabilities(scores: Mapping[str, float]) -> Dict[str, float]:
     return dict(zip(ordered_codes, probabilities))
 
 
+def _build_logistic_features(
+    history: _History,
+    target_date: date,
+    alpha: float = 1.0,
+) -> np.ndarray:
+    total = history.total
+    if total == 0:
+        return np.zeros((3, LOGISTIC_FEATURE_COUNT), dtype=float)
+
+    recent_total = len(history.recent)
+    previous_code = history.recent[-1][1]
+    previous_digits = f"{previous_code:03d}"
+    month = target_date.month
+    day = target_date.day
+    calendar = [
+        math.sin(2.0 * math.pi * month / 12.0),
+        math.cos(2.0 * math.pi * month / 12.0),
+        math.sin(2.0 * math.pi * day / 31.0),
+        math.cos(2.0 * math.pi * day / 31.0),
+    ]
+    features = np.empty((3, LOGISTIC_FEATURE_COUNT), dtype=float)
+    for position in range(3):
+        global_counts = np.array(
+            [
+                history.position_digits[position].get(str(digit), 0)
+                for digit in range(10)
+            ],
+            dtype=float,
+        )
+        recent_counts = np.array(
+            [
+                history.recent_position_digits[position].get(str(digit), 0)
+                for digit in range(10)
+            ],
+            dtype=float,
+        )
+        previous_digit = int(previous_digits[position])
+        transition_counts = history.position_transition_counts[
+            position, previous_digit
+        ]
+        transition_total = float(transition_counts.sum())
+        global_probabilities = (global_counts + alpha) / (total + 10 * alpha)
+        recent_probabilities = (
+            recent_counts + alpha * 0.1
+        ) / (recent_total + alpha)
+        transition_probabilities = (
+            transition_counts + alpha * 0.1
+        ) / (transition_total + alpha)
+        features[position, 0:10] = np.log(global_probabilities / 0.1)
+        features[position, 10:20] = np.log(recent_probabilities / 0.1)
+        features[position, 20:30] = np.log(transition_probabilities / 0.1)
+        features[position, 30:34] = calendar
+    return features
+
+
+class _OnlineLogisticRanker:
+    def __init__(
+        self,
+        alpha: float = LOGISTIC_ALPHA,
+        eta0: float = LOGISTIC_ETA0,
+        batch_size: int = LOGISTIC_BATCH_SIZE,
+    ) -> None:
+        self._models = [
+            SGDClassifier(
+                loss="log_loss",
+                penalty="l2",
+                alpha=alpha,
+                random_state=0,
+                shuffle=False,
+                learning_rate="constant",
+                eta0=eta0,
+            )
+            for _ in range(3)
+        ]
+        self._batch_size = batch_size
+        self._pending_features: List[List[np.ndarray]] = [[], [], []]
+        self._pending_labels: List[List[int]] = [[], [], []]
+
+    def _flush(self) -> None:
+        for position in range(3):
+            pending = self._pending_features[position]
+            if not pending:
+                continue
+            rows = np.vstack(pending)
+            labels = list(self._pending_labels[position])
+            model = self._models[position]
+            if hasattr(model, "classes_"):
+                model.partial_fit(rows, labels)
+            else:
+                model.partial_fit(rows, labels, classes=list(range(10)))
+            pending.clear()
+            self._pending_labels[position].clear()
+
+    def flush(self) -> None:
+        self._flush()
+
+    def decision_scores(self, features: np.ndarray) -> List[float]:
+        if not hasattr(self._models[0], "classes_"):
+            return [0.0] * CODE_COUNT
+        position_logits = [
+            self._models[position]
+            .decision_function(features[position].reshape(1, -1))[0]
+            for position in range(3)
+        ]
+        scores = (
+            position_logits[0][_CODE_DIGITS[:, 0]]
+            + position_logits[1][_CODE_DIGITS[:, 1]]
+            + position_logits[2][_CODE_DIGITS[:, 2]]
+        )
+        return scores.tolist()
+
+    def update(self, features: np.ndarray, actual_code: int) -> None:
+        digits = [int(digit) for digit in f"{actual_code:03d}"]
+        for position in range(3):
+            self._pending_features[position].append(features[position])
+            self._pending_labels[position].append(digits[position])
+        if len(self._pending_labels[0]) >= self._batch_size:
+            self._flush()
+
+
+def _train_online_logistic(
+    records: Sequence[RecordValue],
+    rolling_window: int,
+) -> Tuple[_History, _OnlineLogisticRanker]:
+    state = _History()
+    model = _OnlineLogisticRanker()
+    for draw_date, code in records:
+        if state.total:
+            model.update(_build_logistic_features(state, draw_date), code)
+        state.add((draw_date, code), rolling_window)
+    return state, model
+
+
 def score_3up_candidates(
     history: Iterable[Mapping[str, object]],
     target_date: date,
@@ -522,6 +688,38 @@ def score_statistical_ml_candidates(
     }
 
 
+def score_logistic_ml_candidates(
+    history: Iterable[Mapping[str, object]],
+    target_date: date,
+    rolling_window: int = 100,
+) -> Dict[str, float]:
+    """Return online L2-regularized logistic scores using only prior draws."""
+    if (
+        isinstance(rolling_window, bool)
+        or not isinstance(rolling_window, int)
+        or rolling_window < 1
+    ):
+        raise ValueError("rolling_window must be a positive integer.")
+    records = _ordered_records(history)
+    if not records:
+        raise ValueError("At least one historical draw is required.")
+    if isinstance(target_date, datetime):
+        target_day = target_date.date()
+    elif isinstance(target_date, date):
+        target_day = target_date
+    else:
+        target_day = date.fromisoformat(str(target_date))
+    if records[-1][0] >= target_day:
+        raise ValueError("target_date must be later than every historical draw.")
+    state, model = _train_online_logistic(records, rolling_window)
+    model.flush()
+    features = _build_logistic_features(state, target_day)
+    return {
+        f"{code:03d}": score
+        for code, score in enumerate(model.decision_scores(features))
+    }
+
+
 def next_standard_draw_date(latest_draw_date: date) -> date:
     """Return the next tentative standard 1st/16th date after the latest draw."""
     if latest_draw_date.day < 16:
@@ -556,6 +754,11 @@ def build_next_draw_watchlist(
             rolling_window=rolling_window,
         ),
         "statistical_ml": score_statistical_ml_candidates(
+            history_rows,
+            target_date,
+            rolling_window=rolling_window,
+        ),
+        "logistic_ml": score_logistic_ml_candidates(
             history_rows,
             target_date,
             rolling_window=rolling_window,
@@ -595,10 +798,16 @@ def build_next_draw_watchlist(
                     "Prior frequency, lag, month/day and rolling digits; "
                     f"recent {frequency}/{len(recent_records)}."
                 )
-            else:
+            elif ranker_name == "statistical_ml":
                 reason = (
                     "Smoothed prior-only lag-1 transition and positional "
                     "digit-class score."
+                )
+            else:
+                reason = (
+                    "Online L2-regularized multinomial logistic regression "
+                    "over prior-only global, rolling and transition digit "
+                    "distributions."
                 )
             candidates.append(
                 WatchlistCandidate(
@@ -622,6 +831,7 @@ def build_next_draw_watchlist(
         rolling_observations=len(recent_records),
         heuristic=ranked_candidates["heuristic"],
         statistical_ml=ranked_candidates["statistical_ml"],
+        logistic_ml=ranked_candidates["logistic_ml"],
     )
 
 
@@ -654,9 +864,17 @@ def ranker_top_k(
     state = _History()
     for record in prior_records:
         state.add(record, rolling_window)
+    logistic_state, logistic_model = _train_online_logistic(
+        prior_records,
+        rolling_window,
+    )
+    logistic_features = _build_logistic_features(logistic_state, target_day)
     ranked_scores = {
         "heuristic": _probabilities(_heuristic_log_scores(state, target_day)),
         "statistical_ml": _probabilities(_statistical_log_scores(state)),
+        "logistic_ml": _probabilities(
+            logistic_model.decision_scores(logistic_features)
+        ),
     }
     return {
         name: tuple(
@@ -687,7 +905,13 @@ def walk_forward_benchmark(
         )
 
     state = _History()
+    logistic_model = _OnlineLogisticRanker()
     for record in records[:min_history]:
+        if state.total:
+            logistic_model.update(
+                _build_logistic_features(state, record[0]),
+                record[1],
+            )
         state.add(record, rolling_window)
 
     observations = len(records) - min_history
@@ -706,11 +930,15 @@ def walk_forward_benchmark(
     audit_rows: List[AuditRow] = []
 
     for target_date, target_code in records[min_history:]:
+        logistic_features = _build_logistic_features(state, target_date)
         distributions = {
             "heuristic": _probabilities(
                 _heuristic_log_scores(state, target_date)
             ),
             "statistical_ml": _probabilities(_statistical_log_scores(state)),
+            "logistic_ml": _probabilities(
+                logistic_model.decision_scores(logistic_features)
+            ),
         }
         ranked_codes: Dict[str, List[int]] = {}
         partial_matches: Dict[str, Tuple[Dict[int, int], Dict[int, int]]] = {}
@@ -749,6 +977,10 @@ def walk_forward_benchmark(
             "heuristic"
         ]
         ml_max_pos_match, ml_max_multiset_match = partial_matches["statistical_ml"]
+        logistic_rank = ranked_codes["logistic_ml"].index(target_code) + 1
+        logistic_max_pos_match, logistic_max_multiset_match = partial_matches[
+            "logistic_ml"
+        ]
         audit_rows.append(
             AuditRow(
                 draw_date=target_date,
@@ -769,9 +1001,20 @@ def walk_forward_benchmark(
                 heuristic_max_multiset_match=heuristic_max_multiset_match,
                 ml_max_pos_match=ml_max_pos_match,
                 ml_max_multiset_match=ml_max_multiset_match,
+                logistic_rank=logistic_rank,
+                logistic_hit_k={
+                    k: logistic_rank <= k for k in TOP_K_VALUES
+                },
+                logistic_max_pos_match=logistic_max_pos_match,
+                logistic_max_multiset_match=logistic_max_multiset_match,
+                logistic_top_10=tuple(
+                    f"{code:03d}" for code in ranked_codes["logistic_ml"][:10]
+                ),
             )
         )
         state.add((target_date, target_code), rolling_window)
+        logistic_model.update(logistic_features, target_code)
+    logistic_model.flush()
 
     results: Dict[str, ModelMetrics] = {}
     uniform_log_loss = math.log(CODE_COUNT)

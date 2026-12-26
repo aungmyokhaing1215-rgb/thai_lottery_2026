@@ -217,7 +217,7 @@ class MainWindow(QMainWindow):
         self.benchmark_tab.clear_history_requested.connect(
             self._cancel_benchmark_runs
         )
-        self.tabs.addTab(root, "Import & Data")
+        self.tabs.addTab(root, "Import && Data")
         self.tabs.addTab(self.benchmark_tab, "Walk-Forward Benchmark")
         self.setCentralWidget(self.tabs)
         self.setStatusBar(QStatusBar())
@@ -451,6 +451,15 @@ class MainWindow(QMainWindow):
             }
             QTableWidget#runHistoryTable::item:selected,
             QTableWidget#runHistoryTable::item:selected:!active {
+                color: #f8fafc;
+                background: #164e63;
+            }
+            QTableWidget#watchlistTable {
+                selection-color: #f8fafc;
+                selection-background-color: #164e63;
+            }
+            QTableWidget#watchlistTable::item:selected,
+            QTableWidget#watchlistTable::item:selected:!active {
                 color: #f8fafc;
                 background: #164e63;
             }

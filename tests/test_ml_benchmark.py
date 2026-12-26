@@ -21,6 +21,7 @@ from services.ml_benchmark import (
     ranker_top_k,
     scan_draw_coverage,
     score_3up_candidates,
+    score_logistic_ml_candidates,
     score_statistical_ml_candidates,
     subperiod_drift_check,
     walk_forward_benchmark,
@@ -96,6 +97,7 @@ class BenchmarkTests(unittest.TestCase):
         )
         self.assertEqual(top_k["heuristic"], first_audit.heuristic_top_10)
         self.assertEqual(top_k["statistical_ml"], first_audit.ml_top_10)
+        self.assertEqual(top_k["logistic_ml"], first_audit.logistic_top_10)
         for k in TOP_K_VALUES:
             self.assertEqual(
                 first_audit.heuristic_hit_k[k],
@@ -105,7 +107,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(report.results, shuffled_report.results)
         self.assertEqual(
             set(report.results),
-            {"uniform_random", "heuristic", "statistical_ml"},
+            {"uniform_random", "heuristic", "statistical_ml", "logistic_ml"},
         )
         for k in TOP_K_VALUES:
             self.assertAlmostEqual(
@@ -175,12 +177,18 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(watchlist.rolling_observations, 4)
         self.assertEqual(len(watchlist.heuristic), 10)
         self.assertEqual(len(watchlist.statistical_ml), 10)
-        for candidates in (watchlist.heuristic, watchlist.statistical_ml):
+        for candidates in (
+            watchlist.heuristic,
+            watchlist.statistical_ml,
+            watchlist.logistic_ml,
+        ):
             self.assertEqual([item.rank for item in candidates], list(range(1, 11)))
             self.assertTrue(all(len(item.code) == 3 for item in candidates))
             self.assertTrue(all(item.rolling_frequency <= 4 for item in candidates))
             self.assertTrue(all(item.digit_sum <= 27 for item in candidates))
         self.assertIn("prior-only", watchlist.statistical_ml[0].reason)
+        self.assertIn("prior-only", watchlist.logistic_ml[0].reason)
+        self.assertIn("logistic regression", watchlist.logistic_ml[0].reason.lower())
 
     def test_statistical_watchlist_ranker_rejects_target_draw_and_future_history(self):
         rows = _draws(5)
@@ -210,7 +218,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("multiset", text)
         self.assertIn("MRR", text)
         self.assertIn("mean reciprocal rank", text.lower())
-        for name in ("heuristic", "statistical_ml"):
+        for name in ("heuristic", "statistical_ml", "logistic_ml"):
             result = report.results[name]
             for k in TOP_K_VALUES:
                 status = (
@@ -570,6 +578,11 @@ class PartialMatchTests(unittest.TestCase):
                     "ml_max_pos_match",
                     "ml_max_multiset_match",
                 ),
+                (
+                    "logistic_ml",
+                    "logistic_max_pos_match",
+                    "logistic_max_multiset_match",
+                ),
             ):
                 metrics = report.results[name]
                 pos_values = [
@@ -660,6 +673,7 @@ class PartialMatchTests(unittest.TestCase):
         for name, rank_attr in (
             ("heuristic", "heuristic_rank"),
             ("statistical_ml", "ml_rank"),
+            ("logistic_ml", "logistic_rank"),
         ):
             metrics = report.results[name]
             expected = (
@@ -685,7 +699,7 @@ class PartialMatchTests(unittest.TestCase):
         top_ten = build_next_draw_watchlist(rows, rolling_window=4, top_k=10)
         full = build_next_draw_watchlist(rows, rolling_window=4, top_k=1000)
 
-        for name in ("heuristic", "statistical_ml"):
+        for name in ("heuristic", "statistical_ml", "logistic_ml"):
             candidates = getattr(full, name)
             self.assertEqual(len(candidates), 1000)
             self.assertAlmostEqual(
@@ -710,6 +724,76 @@ class PartialMatchTests(unittest.TestCase):
                 ),
                 places=6,
             )
+
+    def test_logistic_ml_candidates_are_strictly_prior_only(self):
+        rows = _draws(18)
+        target_date = rows[9]["draw_date"]
+        history_before = [row for row in rows if row["draw_date"] < target_date]
+        expected = score_logistic_ml_candidates(
+            history_before,
+            target_date,
+            rolling_window=4,
+        )
+        self.assertEqual(
+            score_logistic_ml_candidates(
+                list(reversed(history_before)),
+                target_date,
+                rolling_window=4,
+            ),
+            expected,
+        )
+        self.assertEqual(len(expected), 1000)
+        self.assertIn("007", expected)
+        self.assertTrue(all(math.isfinite(value) for value in expected.values()))
+        with self.assertRaisesRegex(ValueError, "later"):
+            score_logistic_ml_candidates(rows, target_date)
+        with self.assertRaisesRegex(ValueError, "later"):
+            score_logistic_ml_candidates(rows, rows[-1]["draw_date"])
+        with self.assertRaisesRegex(ValueError, "rolling_window"):
+            score_logistic_ml_candidates(history_before, target_date, rolling_window=0)
+        with self.assertRaisesRegex(ValueError, "At least one historical draw"):
+            score_logistic_ml_candidates([], target_date)
+
+        report = walk_forward_benchmark(rows, min_history=4, rolling_window=3)
+        cutoff = rows[10]["draw_date"]
+        changed_rows = [
+            {**row, "prize_3up": "999"}
+            if row["draw_date"] >= cutoff
+            else row
+            for row in rows
+        ]
+        changed_report = walk_forward_benchmark(
+            changed_rows,
+            min_history=4,
+            rolling_window=3,
+        )
+        prefix_a = [
+            row for row in report.audit_rows if row.draw_date < cutoff
+        ]
+        prefix_b = [
+            row for row in changed_report.audit_rows if row.draw_date < cutoff
+        ]
+        self.assertEqual(prefix_a, prefix_b)
+
+    def test_logistic_ml_learns_repeated_digit_pattern(self):
+        rows = [
+            {
+                "draw_date": date(2020, 1, 1) + timedelta(days=15 * index),
+                "prize_3up": "123",
+            }
+            for index in range(60)
+        ]
+
+        report = walk_forward_benchmark(
+            rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        logistic = report.results["logistic_ml"]
+
+        self.assertGreater(logistic.hit_rates[10], 0.5)
+        self.assertGreater(logistic.mrr, 0.1)
+        self.assertLess(logistic.log_loss, 6.0)
 
     def test_partial_match_rates_are_deterministic_and_order_independent(self):
         rows = _draws()

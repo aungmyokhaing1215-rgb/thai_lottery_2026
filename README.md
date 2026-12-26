@@ -77,9 +77,13 @@ malformed rows and duplicate draw dates in the import batch, and upserts by
 
 An optional historical benchmark compares a uniform random reference with a
 heuristic ranker (prior 3UP frequency, lagged/rolling digit statistics, draw
-month, and day-of-month) and a smoothed empirical lag-1/digit-class model.
-It uses an expanding-window walk-forward evaluation: every tested draw is scored
-using only earlier draws. It is an experiment, not a prediction feature or
+month, and day-of-month), a smoothed empirical lag-1/digit-class model, and an
+experimental online L2-regularized factorized multinomial logistic regression
+ranker (scikit-learn; three digit-position models over prior-only global,
+rolling, transition, and calendar features). It uses an
+expanding-window walk-forward evaluation: every tested draw is scored
+using only earlier draws, and the logistic model is updated only after the
+draw has been scored. It is an experiment, not a prediction feature or
 gambling advice, and a historical result does not imply future performance.
 
 After setting up the database, run:
@@ -120,9 +124,9 @@ context, and export the report as `.txt` or visible audit rows as CSV. Optional
 auto-run is off by default and debounced when enabled. The **Comparison**
 view shows Hit@K, PartialMatch@2 positional and unordered multiset rates,
 log-loss, Brier, and MRR with uniform reference rows. The **Next-Draw
-Watchlist** view shows separate heuristic and statistical-ML desk-research
-rankings from the full stored history, with a tentative standard draw date,
-copy, and CSV export. Its Ranker Probability column is softmax over all 1,000
+Watchlist** view shows separate heuristic, statistical-ML, and logistic-ML
+desk-research rankings from the full stored history, with a tentative standard
+draw date, copy, and CSV export. Its Ranker Probability column is softmax over all 1,000
 codes from the raw ranker score; it is uncalibrated and must not be read as a
 win probability or prediction. Its warning remains explicit: this is historical
 ranking only, not a prediction or gambling advice; verify the official GLO

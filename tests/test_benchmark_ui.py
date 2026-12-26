@@ -10,7 +10,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QAbstractItemView, QApplication
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QSizePolicy
 
 from services.ml_benchmark import (
     MODEL_NAMES,
@@ -50,9 +50,10 @@ class BenchmarkUiTests(unittest.TestCase):
         window = MainWindow()
 
         self.assertEqual(window.tabs.count(), 2)
-        self.assertEqual(window.tabs.tabText(0), "Import & Data")
+        self.assertEqual(window.tabs.tabText(0), "Import && Data")
         self.assertEqual(window.tabs.tabText(1), "Walk-Forward Benchmark")
         self.assertEqual(window.benchmark_tab.views.count(), 7)
+        self.assertEqual(window.benchmark_tab.views.tabText(4), "Coverage && Gaps")
         self.assertEqual(window.table.columnCount(), 4)
         window.close()
 
@@ -212,14 +213,19 @@ class BenchmarkUiTests(unittest.TestCase):
         )
         self.assertEqual(tab.heuristic_watchlist_table.rowCount(), 10)
         self.assertEqual(tab.statistical_watchlist_table.rowCount(), 10)
+        self.assertEqual(tab.logistic_watchlist_table.rowCount(), 10)
+        self.assertEqual(tab.watchlist_ranker_views.count(), 3)
+        self.assertEqual(tab.watchlist_ranker_views.tabText(2), "Logistic ML")
         tab.watchlist_top_k.setCurrentIndex(tab.watchlist_top_k.findData(25))
         self.assertEqual(tab.heuristic_watchlist_table.rowCount(), 25)
         self.assertEqual(tab.statistical_watchlist_table.rowCount(), 25)
+        self.assertEqual(tab.logistic_watchlist_table.rowCount(), 25)
 
         tab.copy_watchlist()
         clipboard_text = QApplication.clipboard().text()
         self.assertIn("Historical heuristic only", clipboard_text)
         self.assertIn("Statistical ML", clipboard_text)
+        self.assertIn("Logistic ML", clipboard_text)
         self.assertIn("3UP", clipboard_text)
         self.assertIn("Ranker Probability", clipboard_text)
         self.assertIn("uncalibrated", clipboard_text.lower())
@@ -233,10 +239,10 @@ class BenchmarkUiTests(unittest.TestCase):
                 tab.export_watchlist_csv()
             with export_path.open(encoding="utf-8-sig", newline="") as stream:
                 exported = list(csv.DictReader(stream))
-        self.assertEqual(len(exported), 50)
+        self.assertEqual(len(exported), 75)
         self.assertEqual(
             {row["Ranker"] for row in exported},
-            {"Heuristic", "Statistical ML"},
+            {"Heuristic", "Statistical ML", "Logistic ML"},
         )
         self.assertIn("Rolling Freq", exported[0])
         self.assertIn("Ranker Probability", exported[0])
@@ -323,6 +329,7 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertIn(
             f"{report.results['statistical_ml'].mrr:.4f}", mrr_label
         )
+        self.assertIn(f"{report.results['logistic_ml'].mrr:.4f}", mrr_label)
         self.assertIn("not a prediction claim", mrr_label.lower())
         self.assertIn(
             "baseline comparisons only",
@@ -415,6 +422,84 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertEqual(tab.audit_table.rowCount(), 0)
         self.assertEqual(tab.evaluated_kpi.value_label.text(), "—")
         tab.close()
+
+    def test_main_window_watchlist_update_populates_all_three_tables(self):
+        window = MainWindow()
+        window._benchmark_run_id = 4
+        watchlist = build_next_draw_watchlist(
+            BenchmarkRepository().rows,
+            rolling_window=10,
+            top_k=50,
+        )
+
+        window._on_watchlist_ready(4, watchlist)
+
+        benchmark_tab = window.benchmark_tab
+        self.assertIs(benchmark_tab._watchlist, watchlist)
+        self.assertEqual(
+            benchmark_tab.views.tabText(6),
+            "Next-Draw Watchlist",
+        )
+        self.assertEqual(benchmark_tab.watchlist_ranker_views.count(), 3)
+        self.assertGreaterEqual(
+            benchmark_tab.watchlist_ranker_views.minimumHeight(),
+            260,
+        )
+        self.assertEqual(
+            benchmark_tab.watchlist_ranker_views.sizePolicy().horizontalPolicy(),
+            QSizePolicy.Policy.Expanding,
+        )
+        self.assertEqual(
+            benchmark_tab.watchlist_ranker_views.sizePolicy().verticalPolicy(),
+            QSizePolicy.Policy.Expanding,
+        )
+
+        tables = (
+            benchmark_tab.heuristic_watchlist_table,
+            benchmark_tab.statistical_watchlist_table,
+            benchmark_tab.logistic_watchlist_table,
+        )
+        expected_codes = (
+            watchlist.heuristic[0].code,
+            watchlist.statistical_ml[0].code,
+            watchlist.logistic_ml[0].code,
+        )
+        for table, expected_code in zip(tables, expected_codes):
+            self.assertGreaterEqual(table.minimumHeight(), 260)
+            self.assertEqual(
+                table.sizePolicy().horizontalPolicy(),
+                QSizePolicy.Policy.Expanding,
+            )
+            self.assertEqual(
+                table.sizePolicy().verticalPolicy(),
+                QSizePolicy.Policy.Expanding,
+            )
+            self.assertEqual(table.rowCount(), 10)
+            self.assertTrue(table.verticalHeader().isHidden())
+            self.assertGreaterEqual(table.verticalHeader().defaultSectionSize(), 28)
+            self.assertEqual(table.item(0, 1).text(), expected_code)
+
+        benchmark_tab.watchlist_top_k.setCurrentIndex(
+            benchmark_tab.watchlist_top_k.findData(25)
+        )
+        for table in tables:
+            self.assertEqual(table.rowCount(), 25)
+
+        benchmark_tab.watchlist_top_k.setCurrentIndex(
+            benchmark_tab.watchlist_top_k.findData(50)
+        )
+        for table in tables:
+            self.assertEqual(table.rowCount(), 50)
+
+        self.assertIn(
+            "QTableWidget#watchlistTable::item:selected",
+            window.styleSheet(),
+        )
+        self.assertIn(
+            "selection-color: #f8fafc;",
+            window.styleSheet(),
+        )
+        window.close()
 
     def test_coverage_and_drift_views_render_restore_and_clear(self):
         tab = BenchmarkTab()

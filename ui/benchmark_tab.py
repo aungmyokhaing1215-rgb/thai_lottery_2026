@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTabWidget,
     QTableWidget,
@@ -447,7 +448,7 @@ class BenchmarkTab(QWidget):
             fixed_columns=(0, 1, 2, 3, 4),
         )
         page_layout.addWidget(self.coverage_table, 1)
-        self.views.addTab(page, "Coverage & Gaps")
+        self.views.addTab(page, "Coverage && Gaps")
 
     def _build_drift_view(self) -> None:
         page = QWidget()
@@ -556,17 +557,22 @@ class BenchmarkTab(QWidget):
             row_count=0,
             object_name="watchlistTable",
         )
+        self.logistic_watchlist_table = self._new_table(
+            self.WATCHLIST_COLUMNS,
+            row_count=0,
+            object_name="watchlistTable",
+        )
         widths = (65, 75, 115, 150, 110, 120, 85, 110, 430)
-        self._set_column_widths(
+        for table in (
             self.heuristic_watchlist_table,
-            widths,
-            fixed_columns=(0, 1, 2, 3, 4, 5, 6, 7),
-        )
-        self._set_column_widths(
             self.statistical_watchlist_table,
-            widths,
-            fixed_columns=(0, 1, 2, 3, 4, 5, 6, 7),
-        )
+            self.logistic_watchlist_table,
+        ):
+            self._set_column_widths(
+                table,
+                widths,
+                fixed_columns=(0, 1, 2, 3, 4, 5, 6, 7),
+            )
         self.watchlist_ranker_views.addTab(
             self.heuristic_watchlist_table,
             "Heuristic",
@@ -575,8 +581,34 @@ class BenchmarkTab(QWidget):
             self.statistical_watchlist_table,
             "Statistical ML",
         )
+        self.watchlist_ranker_views.addTab(
+            self.logistic_watchlist_table,
+            "Logistic ML",
+        )
         card_layout.addWidget(self.watchlist_ranker_views, 1)
         page_layout.addWidget(card, 1)
+
+        self.watchlist_ranker_views.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self.watchlist_ranker_views.setMinimumHeight(320)
+        for table in (
+            self.heuristic_watchlist_table,
+            self.statistical_watchlist_table,
+            self.logistic_watchlist_table,
+        ):
+            table.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Expanding,
+            )
+            table.setMinimumHeight(260)
+        for container in (page, card):
+            container.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Expanding,
+            )
+        page_layout.setStretchFactor(card, 1)
         self.views.addTab(page, "Next-Draw Watchlist")
 
     @staticmethod
@@ -593,6 +625,8 @@ class BenchmarkTab(QWidget):
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         table.setAlternatingRowColors(True)
         table.verticalHeader().setVisible(False)
+        table.verticalHeader().setMinimumSectionSize(28)
+        table.verticalHeader().setDefaultSectionSize(30)
         table.setSortingEnabled(False)
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -832,6 +866,10 @@ class BenchmarkTab(QWidget):
             self.statistical_watchlist_table,
             self._watchlist.statistical_ml[:top_k],
         )
+        self._populate_watchlist_table(
+            self.logistic_watchlist_table,
+            self._watchlist.logistic_ml[:top_k],
+        )
 
     def _populate_watchlist_table(
         self,
@@ -901,6 +939,7 @@ class BenchmarkTab(QWidget):
         for name, candidates in (
             ("Heuristic", self._watchlist.heuristic),
             ("Statistical ML", self._watchlist.statistical_ml),
+            ("Logistic ML", self._watchlist.logistic_ml),
         ):
             lines.append("")
             lines.append(name)
@@ -943,6 +982,7 @@ class BenchmarkTab(QWidget):
                 for name, candidates in (
                     ("Heuristic", self._watchlist.heuristic),
                     ("Statistical ML", self._watchlist.statistical_ml),
+                    ("Logistic ML", self._watchlist.logistic_ml),
                 ):
                     for candidate in candidates[:top_k]:
                         writer.writerow(
@@ -1021,7 +1061,8 @@ class BenchmarkTab(QWidget):
             "MRR (higher is better; uniform baseline ≈ "
             f"{report.results['uniform_random'].mrr:.4f}): Heuristic "
             f"{report.results['heuristic'].mrr:.4f} · Statistical ML "
-            f"{report.results['statistical_ml'].mrr:.4f}. "
+            f"{report.results['statistical_ml'].mrr:.4f} · Logistic ML "
+            f"{report.results['logistic_ml'].mrr:.4f}. "
             "Descriptive baseline comparison only — not a prediction claim."
         )
         row = 0

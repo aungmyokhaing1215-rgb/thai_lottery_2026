@@ -21,6 +21,9 @@
 - Treat PartialMatch@2 positional and unordered-multiset rates as baseline comparisons only; keep them labeled as not predictive and compare them with the approximate uniform reference.
 - Keep MRR as a descriptive comparison metric alongside Hit@K, log-loss, and Brier, with its uniform reference explicit.
 - Label the Watchlist Ranker Probability as uncalibrated softmax over all 1,000 codes from the raw ranker score, never as a prediction or win probability.
+- Keep the `logistic_ml` ranker (online L2-regularized factorized multinomial logistic regression with three scikit-learn digit-position models over prior-only global, rolling, transition and calendar digit features) strictly walk-forward: build features only from history before the target draw, score the target before updating the model, and update only after the draw has been evaluated. Batch delayed updates may only use already-scored draws. It is an experimental baseline comparison, not a prediction claim or gambling advice.
+- Keep `logistic_ml` as the only scikit-learn-backed ranker; do not change the existing `heuristic` or `statistical_ml` math, CLI defaults, or remove the uniform reference when extending it.
+- Keep the next-draw watchlist tabs (Heuristic, Statistical ML, Logistic ML) and their copy/CSV exports in sync with the rankers.
 - Retain each benchmark parameter set and its report for the current session so selecting a prior run restores its comparison, audit, and report views.
 - Preserve existing UI-facing repository methods when adding or renaming APIs; update direct callers together.
 - Keep exported 3UP data limited to `draw_date`, `first_prize_6d`, and `prize_3up`.
