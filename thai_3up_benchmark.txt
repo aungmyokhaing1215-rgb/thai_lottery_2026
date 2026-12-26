@@ -1,0 +1,94 @@
+EXPERIMENTAL 3UP WALK-FORWARD BENCHMARK
+Historical ranking test only; not a prediction or gambling advice.
+Evaluated 1289 draws (1973-03-01 through 2026-12-17); each score used only earlier draws after an initial 100-draw history.
+Rankers: uniform random reference; heuristic using prior code frequency, rolling digit counts, lagged code, month and day; smoothed empirical lag-1 transitions plus positional digit classes; online logistic; Random Forest; XGBoost; CatBoost.
+Hit@K | Log-loss (lower is better) | Multiclass Brier (lower is better; uniform = 0.999)
+
+K=10 (uniform expected Hit@K: 1.00%)
+  uniform_random: 1.00% | 6.9078 | 0.9990 | reference
+  heuristic: 0.93% | 7.2905 | 1.0005 | inconclusive: within approx. 95% random variance (two-sided p≈0.803)
+  statistical_ml: 0.85% | 6.9781 | 0.9995 | inconclusive: within approx. 95% random variance (two-sided p≈0.597)
+  logistic_ml: 0.93% | 6.9060 | 0.9990 | inconclusive: within approx. 95% random variance (two-sided p≈0.803)
+  random_forest: 1.16% | 7.5288 | 1.0003 | inconclusive: within approx. 95% random variance (two-sided p≈0.555)
+  xgboost: 1.47% | 7.3083 | 1.0002 | inconclusive: within approx. 95% random variance (two-sided p≈0.087)
+  catboost: 1.16% | 7.7929 | 1.0027 | inconclusive: within approx. 95% random variance (two-sided p≈0.555)
+
+K=25 (uniform expected Hit@K: 2.50%)
+  uniform_random: 2.50% | 6.9078 | 0.9990 | reference
+  heuristic: 2.09% | 7.2905 | 1.0005 | inconclusive: within approx. 95% random variance (two-sided p≈0.351)
+  statistical_ml: 2.09% | 6.9781 | 0.9995 | inconclusive: within approx. 95% random variance (two-sided p≈0.351)
+  logistic_ml: 2.33% | 6.9060 | 0.9990 | inconclusive: within approx. 95% random variance (two-sided p≈0.691)
+  random_forest: 2.79% | 7.5288 | 1.0003 | inconclusive: within approx. 95% random variance (two-sided p≈0.501)
+  xgboost: 3.03% | 7.3083 | 1.0002 | inconclusive: within approx. 95% random variance (two-sided p≈0.227)
+  catboost: 2.87% | 7.7929 | 1.0027 | inconclusive: within approx. 95% random variance (two-sided p≈0.394)
+
+K=50 (uniform expected Hit@K: 5.00%)
+  uniform_random: 5.00% | 6.9078 | 0.9990 | reference
+  heuristic: 4.89% | 7.2905 | 1.0005 | inconclusive: within approx. 95% random variance (two-sided p≈0.853)
+  statistical_ml: 4.50% | 6.9781 | 0.9995 | inconclusive: within approx. 95% random variance (two-sided p≈0.410)
+  logistic_ml: 4.42% | 6.9060 | 0.9990 | inconclusive: within approx. 95% random variance (two-sided p≈0.341)
+  random_forest: 5.66% | 7.5288 | 1.0003 | inconclusive: within approx. 95% random variance (two-sided p≈0.275)
+  xgboost: 6.44% | 7.3083 | 1.0002 | nominal deviation above chance (uncorrected) (approx. two-sided p≈0.018)
+  catboost: 6.13% | 7.7929 | 1.0027 | inconclusive: within approx. 95% random variance (two-sided p≈0.063)
+
+K=100 (uniform expected Hit@K: 10.00%)
+  uniform_random: 10.00% | 6.9078 | 0.9990 | reference
+  heuristic: 9.31% | 7.2905 | 1.0005 | inconclusive: within approx. 95% random variance (two-sided p≈0.409)
+  statistical_ml: 9.70% | 6.9781 | 0.9995 | inconclusive: within approx. 95% random variance (two-sided p≈0.717)
+  logistic_ml: 10.47% | 6.9060 | 0.9990 | inconclusive: within approx. 95% random variance (two-sided p≈0.571)
+  random_forest: 10.47% | 7.5288 | 1.0003 | inconclusive: within approx. 95% random variance (two-sided p≈0.571)
+  xgboost: 11.48% | 7.3083 | 1.0002 | inconclusive: within approx. 95% random variance (two-sided p≈0.076)
+  catboost: 12.41% | 7.7929 | 1.0027 | nominal deviation above chance (uncorrected) (approx. two-sided p≈0.004)
+
+MRR (mean reciprocal rank; higher is better; uniform reference = 0.0075)
+  uniform_random: 0.0075
+  heuristic: 0.0066
+  statistical_ml: 0.0078
+  logistic_ml: 0.0069
+  random_forest: 0.0085
+  xgboost: 0.0092
+  catboost: 0.0095
+
+PartialMatch@2 (baseline comparison only; not a prediction claim): share of draws where any Top-K code shares at least 2 digits with the actual 3UP.
+Positional = same digit position; multiset = unordered digit overlap. The uniform reference is approximate and assumes independent random candidates.
+  K=10 | uniform approx: positional 24.72% | multiset 85.77%
+    heuristic: positional 22.73% | multiset 71.37%
+    statistical_ml: positional 22.58% | multiset 65.94%
+    logistic_ml: positional 17.07% | multiset 52.37%
+    random_forest: positional 17.46% | multiset 52.13%
+    xgboost: positional 18.00% | multiset 51.75%
+    catboost: positional 18.15% | multiset 53.92%
+  K=25 | uniform approx: positional 50.83% | multiset 99.24%
+    heuristic: positional 50.04% | multiset 93.25%
+    statistical_ml: positional 47.32% | multiset 90.22%
+    logistic_ml: positional 30.64% | multiset 73.86%
+    random_forest: positional 28.70% | multiset 73.86%
+    xgboost: positional 29.95% | multiset 74.17%
+    catboost: positional 29.87% | multiset 73.86%
+  K=50 | uniform approx: positional 75.83% | multiset 99.99%
+    heuristic: positional 74.86% | multiset 99.38%
+    statistical_ml: positional 69.20% | multiset 97.67%
+    logistic_ml: positional 46.47% | multiset 86.50%
+    random_forest: positional 42.82% | multiset 87.59%
+    xgboost: positional 44.30% | multiset 87.66%
+    catboost: positional 44.76% | multiset 88.67%
+  K=100 | uniform approx: positional 94.16% | multiset 100.00%
+    heuristic: positional 93.25% | multiset 100.00%
+    statistical_ml: positional 89.14% | multiset 99.84%
+    logistic_ml: positional 64.47% | multiset 95.81%
+    random_forest: positional 61.21% | multiset 96.04%
+    xgboost: positional 63.30% | multiset 95.73%
+    catboost: positional 63.46% | multiset 95.97%
+
+Conclusion: at least one ranker shows a nominal uncorrected above-chance deviation; this is exploratory, uncorrected for multiple comparisons, and requires independent validation.
+The p-value is a normal approximation to a binomial sanity check assuming independent trials; it is not a formal guarantee. Log-loss and Brier scores are walk-forward evaluation summaries, not evidence of future performance.
+
+BOOTSTRAP / PERMUTATION DIAGNOSTICS (exploratory; block size=10, resamples=300)
+  Block bootstrap: resample contiguous Hit@10 blocks against the uniform expectation; block sign-flip: paired log-loss improvement over uniform (positive = lower loss than uniform).
+  heuristic: Hit@10=0.93% (expected 1.00%, bootstrap 95% CI 0.47–1.40%, p≈0.458) | log-loss improvement=-0.3827 (block sign-flip p≈0.003)
+  statistical_ml: Hit@10=0.85% (expected 1.00%, bootstrap 95% CI 0.39–1.47%, p≈0.319) | log-loss improvement=-0.0703 (block sign-flip p≈0.003)
+  logistic_ml: Hit@10=0.93% (expected 1.00%, bootstrap 95% CI 0.47–1.40%, p≈0.422) | log-loss improvement=+0.0017 (block sign-flip p≈0.056)
+  random_forest: Hit@10=1.16% (expected 1.00%, bootstrap 95% CI 0.62–1.71%, p≈0.233) | log-loss improvement=-0.6210 (block sign-flip p≈0.003)
+  xgboost: Hit@10=1.47% (expected 1.00%, bootstrap 95% CI 0.85–2.09%, p≈0.066) | log-loss improvement=-0.4006 (block sign-flip p≈0.003)
+  catboost: Hit@10=1.16% (expected 1.00%, bootstrap 95% CI 0.70–1.78%, p≈0.213) | log-loss improvement=-0.8851 (block sign-flip p≈0.003)
+  These resampling diagnostics are exploratory and not multiple-comparison corrected; they do not establish predictive edge.

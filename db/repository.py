@@ -2,7 +2,9 @@
 
 import csv
 import json
+import logging
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple, Union
@@ -14,8 +16,36 @@ from config import get_db_config
 
 
 DEFAULT_SOURCE_REF = "vicha-w/thai-lotto-archive"
+LEGACY_SOURCE_REF = "calendar_1969_2006_estimated_date"
+LEGACY_MAX_DRAW_DATE = date(2006, 12, 16)
 DATABASE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
 Record = Dict[str, object]
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class LegacyImportSummary:
+    total_rows: int
+    valid_rows: int
+    inserted: int
+    ignored: int
+    duplicates: int
+    invalid: int
+
+    @property
+    def skipped(self) -> int:
+        return self.ignored + self.duplicates + self.invalid
+
+    def as_dict(self) -> Dict[str, int]:
+        return {
+            "total_rows": self.total_rows,
+            "valid_rows": self.valid_rows,
+            "inserted": self.inserted,
+            "ignored": self.ignored,
+            "duplicates": self.duplicates,
+            "invalid": self.invalid,
+            "skipped": self.skipped,
+        }
 
 
 class LotteryRepository:
@@ -131,6 +161,119 @@ class LotteryRepository:
             return None
         return draw_date, first_prize, prize_3up, source_ref
 
+    @staticmethod
+    def _validated_legacy_record(
+        record: Mapping[str, object],
+    ) -> Optional[Tuple[str, str, str, str]]:
+        try:
+            raw_date = record["draw_date"]
+            if isinstance(raw_date, datetime):
+                parsed_date = raw_date.date()
+            elif isinstance(raw_date, date):
+                parsed_date = raw_date
+            else:
+                date_text = str(raw_date).strip()
+                parsed_date = datetime.strptime(date_text, "%Y-%m-%d").date()
+                if parsed_date.isoformat() != date_text:
+                    return None
+            if parsed_date > LEGACY_MAX_DRAW_DATE:
+                return None
+            raw_source_ref = record["source_ref"]
+            if raw_source_ref is None:
+                return None
+            first_prize = str(record["first_prize_6d"]).strip()
+            prize_3up = str(record["prize_3up"]).strip()
+            source_ref = str(raw_source_ref).strip()
+        except (KeyError, TypeError, ValueError):
+            return None
+
+        if not re.fullmatch(r"[0-9]{6}", first_prize):
+            return None
+        if not re.fullmatch(r"[0-9]{3}", prize_3up):
+            return None
+        if first_prize[-3:] != prize_3up:
+            return None
+        if not source_ref or len(source_ref) > 120:
+            return None
+        return parsed_date.isoformat(), first_prize, prize_3up, source_ref
+
+    def import_legacy_csv(
+        self,
+        csv_path: Union[str, Path],
+        batch_size: int = 500,
+    ) -> LegacyImportSummary:
+        """Insert legacy rows with INSERT IGNORE; existing rows are never updated."""
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size < 1
+        ):
+            raise ValueError("batch_size must be a positive integer.")
+        path = Path(csv_path)
+        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            fieldnames = set(reader.fieldnames or ())
+            required = {"draw_date", "first_prize_6d", "prize_3up", "source_ref"}
+            if not required.issubset(fieldnames):
+                raise ValueError(
+                    "CSV must contain draw_date, first_prize_6d, prize_3up, source_ref."
+                )
+            total_rows = 0
+            invalid = 0
+            duplicates = 0
+            seen_dates = set()
+            values: List[Tuple[str, str, str, str]] = []
+            for record in reader:
+                total_rows += 1
+                validated = self._validated_legacy_record(record)
+                if validated is None:
+                    invalid += 1
+                    continue
+                if validated[0] in seen_dates:
+                    duplicates += 1
+                    continue
+                seen_dates.add(validated[0])
+                values.append(validated)
+
+        inserted = 0
+        if values:
+            statement = """
+                INSERT IGNORE INTO thai_lottery_3up
+                    (draw_date, first_prize_6d, prize_3up, source_ref)
+                VALUES (%s, %s, %s, %s)
+            """
+            connection = self._connect()
+            cursor = None
+            try:
+                cursor = connection.cursor()
+                for offset in range(0, len(values), batch_size):
+                    cursor.executemany(
+                        statement,
+                        values[offset : offset + batch_size],
+                    )
+                    if isinstance(cursor.rowcount, int) and cursor.rowcount >= 0:
+                        inserted += cursor.rowcount
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                if cursor is not None:
+                    cursor.close()
+                connection.close()
+        inserted = min(inserted, len(values))
+        ignored = len(values) - inserted
+        summary = LegacyImportSummary(
+            total_rows=total_rows,
+            valid_rows=len(values),
+            inserted=inserted,
+            ignored=ignored,
+            duplicates=duplicates,
+            invalid=invalid,
+        )
+        LOGGER.info("Legacy CSV import summary: %s", summary.as_dict())
+        return summary
+
     def upsert_3up_records(
         self,
         records: Iterable[Mapping[str, object]],
@@ -189,6 +332,7 @@ class LotteryRepository:
         search_3up: Optional[str] = None,
         limit: int = 1000,
         offset: int = 0,
+        source_ref: Optional[str] = None,
     ) -> List[Record]:
         """Fetch matching records, newest first, with parameterized filters and paging."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -208,6 +352,9 @@ class LotteryRepository:
             if search_text:
                 conditions.append("prize_3up LIKE %s")
                 parameters.append(f"%{search_text}%")
+        if source_ref is not None:
+            conditions.append("source_ref = %s")
+            parameters.append(source_ref)
 
         query = """
             SELECT draw_date, first_prize_6d, prize_3up, source_ref
@@ -229,19 +376,29 @@ class LotteryRepository:
                 cursor.close()
             connection.close()
 
-    def fetch_benchmark_records(self) -> List[Record]:
-        """Fetch all draw dates and 3UP codes in strict chronological order."""
+    def fetch_benchmark_records(
+        self,
+        source_ref: Optional[str] = None,
+    ) -> List[Record]:
+        """Fetch chronological 3UP records from all stored sources by default.
+
+        Pass source_ref to filter to a specific source (for example the
+        verified archive source or the legacy estimated-date source).
+        """
+        query = (
+            "SELECT draw_date, prize_3up, source_ref "
+            "FROM thai_lottery_3up"
+        )
+        parameters: Tuple[object, ...] = ()
+        if source_ref is not None:
+            query += " WHERE source_ref = %s"
+            parameters = (source_ref,)
+        query += " ORDER BY draw_date ASC"
         connection = self._connect()
         cursor = None
         try:
             cursor = connection.cursor(dictionary=True)
-            cursor.execute(
-                """
-                SELECT draw_date, prize_3up
-                FROM thai_lottery_3up
-                ORDER BY draw_date ASC
-                """
-            )
+            cursor.execute(query, parameters)
             return cursor.fetchall()
         finally:
             if cursor is not None:

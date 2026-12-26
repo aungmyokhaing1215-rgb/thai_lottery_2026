@@ -12,7 +12,9 @@ thai_3up_importer/
 ├── db/
 │   ├── __init__.py
 │   ├── schema.sql                 # Table and index definitions
-│   └── repository.py              # Safe connection/setup, batched upserts, filters, analytics and CSV/JSON export
+│   ├── repository.py              # Safe connection/setup, batched upserts, legacy INSERT IGNORE import, filters, analytics and CSV/JSON export
+│   ├── seed_legacy_3up.py         # CLI seeder for legacy 1969-2006 estimated-date rows
+│   └── thai_lottery_3up_1969_2006.csv  # Legacy estimated-date source CSV (source_ref = calendar_1969_2006_estimated_date)
 ├── services/
 │   ├── __init__.py
 │   ├── archive_extractor.py       # Pure First Prize parser, date normalization and structured archive summary

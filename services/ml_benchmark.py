@@ -15,12 +15,21 @@ from typing import Deque, Dict, Iterable, List, Mapping, Optional, Sequence, Tup
 import numpy as np
 from sklearn.linear_model import SGDClassifier
 
-from db.repository import LotteryRepository
+from db.repository import (
+    DEFAULT_SOURCE_REF,
+    LEGACY_SOURCE_REF,
+    LotteryRepository,
+)
 from models import (
     CATBOOST_AVAILABLE,
     CatBoostDigitRanker,
     RandomForestDigitRanker,
     XGBoostDigitRanker,
+)
+from services.calibration import distribution_entropy, fit_temperature
+from services.validation_stats import (
+    format_drift_stability,
+    format_validation_diagnostics,
 )
 
 
@@ -41,6 +50,7 @@ DIGIT_RANKER_FACTORIES = {
 }
 MIN_SUBPERIOD_OBSERVATIONS = 10
 MIN_BENCHMARK_OBSERVATIONS = 30
+WATCHLIST_CALIBRATION_WINDOW = 60
 PARTIAL_MATCH_THRESHOLD = 2
 UNIFORM_POSITIONAL_MATCH2_PROBABILITY = 0.028
 UNIFORM_MULTISET_MATCH2_PROBABILITY = 0.17713
@@ -50,6 +60,37 @@ LOGISTIC_ETA0 = 0.001
 LOGISTIC_BATCH_SIZE = 10
 LOGISTIC_FEATURE_COUNT = 34
 RecordValue = Tuple[date, int]
+
+
+def _row_source_ref(row: Mapping[str, object]) -> str:
+    value = row.get("source_ref")
+    if value is None:
+        return DEFAULT_SOURCE_REF
+    text = str(value).strip()
+    return text or DEFAULT_SOURCE_REF
+
+
+def filter_rows_by_source_ref(
+    rows: Iterable[Mapping[str, object]],
+    source_ref: Optional[str] = None,
+    include_legacy: bool = False,
+) -> List[Mapping[str, object]]:
+    """Filter in-memory rows by source_ref; missing source_ref means verified.
+
+    source_ref=None (the default) includes every source. Passing a specific
+    source_ref restricts rows to that source; include_legacy=True additionally
+    allows the legacy estimated-date source.
+    """
+    row_list = list(rows)
+    if source_ref is None:
+        return row_list
+    allowed = {source_ref}
+    if include_legacy:
+        allowed.add(LEGACY_SOURCE_REF)
+    return [
+        row for row in row_list
+        if _row_source_ref(row) in allowed
+    ]
 
 _CODE_DIGITS = np.array(
     [[int(digit) for digit in f"{code:03d}"] for code in range(CODE_COUNT)],
@@ -105,6 +146,8 @@ class AuditRow:
     catboost_max_pos_match: Dict[int, int] = field(default_factory=dict)
     catboost_max_multiset_match: Dict[int, int] = field(default_factory=dict)
     catboost_top_10: Tuple[str, ...] = ()
+    per_model_log_loss: Dict[str, float] = field(default_factory=dict)
+    per_model_brier: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -142,6 +185,8 @@ class NextDrawWatchlist:
     random_forest: Tuple[WatchlistCandidate, ...] = ()
     xgboost: Tuple[WatchlistCandidate, ...] = ()
     catboost: Tuple[WatchlistCandidate, ...] = ()
+    temperatures: Dict[str, float] = field(default_factory=dict)
+    model_entropy: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -178,6 +223,9 @@ class PeriodDriftRow:
     heuristic_brier: Optional[float]
     ml_brier: Optional[float]
     status: str
+    logistic_hit_10: Optional[float] = None
+    logistic_log_loss: Optional[float] = None
+    logistic_brier: Optional[float] = None
     random_forest_hit_10: Optional[float] = None
     random_forest_log_loss: Optional[float] = None
     random_forest_brier: Optional[float] = None
@@ -361,9 +409,11 @@ def _expected_missing_slots(prev_date: date, next_date: date) -> int:
 def scan_draw_coverage(
     rows: Iterable[Mapping[str, object]],
     today: Optional[date] = None,
+    source_ref: Optional[str] = None,
+    include_legacy: bool = False,
 ) -> CoverageReport:
     """Summarize duplicate dates, long intervals and advisory date anomalies."""
-    row_list = list(rows)
+    row_list = filter_rows_by_source_ref(rows, source_ref, include_legacy)
     as_of = today or date.today()
     dates: List[date] = []
     anomalies: List[str] = []
@@ -765,6 +815,53 @@ def _code_score_dict(scores: Sequence[float]) -> Dict[str, float]:
     return {f"{code:03d}": score for code, score in enumerate(scores)}
 
 
+def _watchlist_validation_temperatures(
+    records: Sequence[RecordValue],
+    rolling_window: int,
+) -> Dict[str, float]:
+    validation_count = min(
+        WATCHLIST_CALIBRATION_WINDOW,
+        max(0, len(records) - 10),
+    )
+    if validation_count < MIN_BENCHMARK_OBSERVATIONS:
+        return {}
+    start = len(records) - validation_count
+    state, logistic_model, extra_rankers = _train_digit_rankers(
+        records[:start],
+        rolling_window,
+        final_only=True,
+    )
+    logistic_model.flush()
+    for ranker in extra_rankers.values():
+        ranker.flush()
+    score_vectors: Dict[str, List[List[float]]] = {
+        name: [] for name in MODEL_NAMES[1:]
+    }
+    actual_codes: List[int] = []
+    tree_features: List[np.ndarray] = []
+    for draw_date, code in records[start:]:
+        features = _build_logistic_features(state, draw_date)
+        score_vectors["heuristic"].append(
+            _heuristic_log_scores(state, draw_date)
+        )
+        score_vectors["statistical_ml"].append(
+            _statistical_log_scores(state)
+        )
+        score_vectors["logistic_ml"].append(
+            logistic_model.decision_scores(features)
+        )
+        tree_features.append(features)
+        actual_codes.append(code)
+        logistic_model.update(features, code)
+        state.add((draw_date, code), rolling_window)
+    for name, ranker in extra_rankers.items():
+        score_vectors[name] = ranker.decision_scores_batch(tree_features)
+    return {
+        name: fit_temperature(rows, actual_codes)
+        for name, rows in score_vectors.items()
+    }
+
+
 def score_3up_candidates(
     history: Iterable[Mapping[str, object]],
     target_date: date,
@@ -856,6 +953,8 @@ def build_next_draw_watchlist(
     rows: Iterable[Mapping[str, object]],
     rolling_window: int = 100,
     top_k: int = 50,
+    source_ref: Optional[str] = None,
+    include_legacy: bool = False,
 ) -> NextDrawWatchlist:
     """Build two historical-only candidate lists from all supplied prior draws."""
     if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
@@ -863,7 +962,11 @@ def build_next_draw_watchlist(
     if isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= CODE_COUNT:
         raise ValueError(f"top_k must be an integer between 1 and {CODE_COUNT}.")
 
-    history_rows = list(rows)
+    history_rows = filter_rows_by_source_ref(
+        rows,
+        source_ref,
+        include_legacy,
+    )
     records = _ordered_records(history_rows)
     if not records:
         raise ValueError("At least one historical draw is required.")
@@ -903,10 +1006,22 @@ def build_next_draw_watchlist(
     last_seen: Dict[int, int] = {}
     for index, (_, code) in enumerate(records):
         last_seen[code] = index
+    temperatures = _watchlist_validation_temperatures(records, rolling_window)
 
     ranked_candidates: Dict[str, Tuple[WatchlistCandidate, ...]] = {}
+    model_entropy: Dict[str, float] = {}
     for ranker_name, scores in score_sets.items():
-        probabilities_by_code = _score_probabilities(scores)
+        temperature = temperatures.get(ranker_name, 1.0)
+        if temperature != 1.0:
+            calibrated_scores = {
+                code: score / temperature for code, score in scores.items()
+            }
+        else:
+            calibrated_scores = scores
+        probabilities_by_code = _score_probabilities(calibrated_scores)
+        model_entropy[ranker_name] = distribution_entropy(
+            list(probabilities_by_code.values())
+        )
         ranked_scores = sorted(
             scores.items(),
             key=lambda item: (-item[1], item[0]),
@@ -990,6 +1105,8 @@ def build_next_draw_watchlist(
         random_forest=ranked_candidates["random_forest"],
         xgboost=ranked_candidates["xgboost"],
         catboost=ranked_candidates["catboost"],
+        temperatures=temperatures,
+        model_entropy=model_entropy,
     )
 
 
@@ -998,6 +1115,8 @@ def ranker_top_k(
     target_date: date,
     rolling_window: int = 100,
     k: int = 10,
+    source_ref: Optional[str] = None,
+    include_legacy: bool = False,
 ) -> Dict[str, Tuple[str, ...]]:
     """Return each ranker's top-K codes using only rows before target_date."""
     if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
@@ -1011,9 +1130,14 @@ def ranker_top_k(
     else:
         target_day = date.fromisoformat(str(target_date))
 
+    filtered_rows = filter_rows_by_source_ref(
+        history_rows,
+        source_ref,
+        include_legacy,
+    )
     prior_records = [
         record
-        for record in _ordered_records(history_rows)
+        for record in _ordered_records(filtered_rows)
         if record[0] < target_day
     ]
     if not prior_records:
@@ -1054,13 +1178,17 @@ def walk_forward_benchmark(
     rows: Iterable[Mapping[str, object]],
     min_history: int = 100,
     rolling_window: int = 100,
+    source_ref: Optional[str] = None,
+    include_legacy: bool = False,
 ) -> BenchmarkReport:
     """Evaluate every later draw using only strictly earlier chronological draws."""
     if isinstance(min_history, bool) or not isinstance(min_history, int) or min_history < 1:
         raise ValueError("min_history must be a positive integer.")
     if isinstance(rolling_window, bool) or not isinstance(rolling_window, int) or rolling_window < 1:
         raise ValueError("rolling_window must be a positive integer.")
-    records = _ordered_records(rows)
+    records = _ordered_records(
+        filter_rows_by_source_ref(rows, source_ref, include_legacy)
+    )
     if len(records) <= min_history:
         raise ValueError(
             f"Need more than {min_history} draws; found {len(records)}."
@@ -1115,6 +1243,8 @@ def walk_forward_benchmark(
             )
         ranked_codes: Dict[str, List[int]] = {}
         partial_matches: Dict[str, Tuple[Dict[int, int], Dict[int, int]]] = {}
+        target_log_losses: Dict[str, float] = {}
+        target_briers: Dict[str, float] = {}
         for name, probabilities in distributions.items():
             ranked = sorted(
                 range(CODE_COUNT),
@@ -1138,12 +1268,16 @@ def walk_forward_benchmark(
                     best_multiset_match[k] >= PARTIAL_MATCH_THRESHOLD
                 )
             actual_probability = probabilities[target_code]
-            log_loss[name] -= math.log(actual_probability)
-            brier_score[name] += (
+            target_loss = -math.log(actual_probability)
+            target_brier = (
                 sum(probability * probability for probability in probabilities)
                 - 2 * actual_probability
                 + 1
             )
+            log_loss[name] += target_loss
+            brier_score[name] += target_brier
+            target_log_losses[name] = target_loss
+            target_briers[name] = target_brier
         heuristic_rank = ranked_codes["heuristic"].index(target_code) + 1
         ml_rank = ranked_codes["statistical_ml"].index(target_code) + 1
         heuristic_max_pos_match, heuristic_max_multiset_match = partial_matches[
@@ -1196,6 +1330,8 @@ def walk_forward_benchmark(
                 logistic_top_10=tuple(
                     f"{code:03d}" for code in ranked_codes["logistic_ml"][:10]
                 ),
+                per_model_log_loss=target_log_losses,
+                per_model_brier=target_briers,
                 **extra_audit_fields,
             )
         )
@@ -1272,6 +1408,8 @@ def subperiod_drift_check(
     min_history: int = 100,
     rolling_window: int = 100,
     period_years: int = 5,
+    source_ref: Optional[str] = None,
+    include_legacy: bool = False,
 ) -> Tuple[PeriodDriftRow, ...]:
     """Evaluate prior-only Hit@10 and calibration metrics in calendar buckets."""
     if isinstance(min_history, bool) or not isinstance(min_history, int) or min_history < 1:
@@ -1281,7 +1419,9 @@ def subperiod_drift_check(
     if isinstance(period_years, bool) or not isinstance(period_years, int) or period_years < 1:
         raise ValueError("period_years must be a positive integer.")
 
-    records = _ordered_records(rows)
+    records = _ordered_records(
+        filter_rows_by_source_ref(rows, source_ref, include_legacy)
+    )
     if not records:
         raise ValueError("At least one historical draw is required.")
 
@@ -1301,10 +1441,13 @@ def subperiod_drift_check(
             "observations": 0,
             "heuristic_hits": 0,
             "ml_hits": 0,
+            "logistic_hits": 0,
             "heuristic_log_loss": 0.0,
             "statistical_ml_log_loss": 0.0,
+            "logistic_log_loss": 0.0,
             "heuristic_brier": 0.0,
             "statistical_ml_brier": 0.0,
+            "logistic_brier": 0.0,
             "extra": {
                 name: {"hits": 0, "log_loss": 0.0, "brier": 0.0}
                 for name in EXTRA_MODEL_NAMES
@@ -1322,6 +1465,15 @@ def subperiod_drift_check(
     initial_count = min(min_history, len(records))
     for record in records[:initial_count]:
         state.add(record, rolling_window)
+    logistic_warmup_state = _History()
+    logistic_model = _OnlineLogisticRanker()
+    for record in records[:initial_count]:
+        if logistic_warmup_state.total:
+            logistic_model.update(
+                _build_logistic_features(logistic_warmup_state, record[0]),
+                record[1],
+            )
+        logistic_warmup_state.add(record, rolling_window)
     extra_scores = _precompute_extra_ranker_scores(
         records,
         initial_count,
@@ -1337,6 +1489,10 @@ def subperiod_drift_check(
             ),
             "statistical_ml": _probabilities(_statistical_log_scores(state)),
         }
+        logistic_features = _build_logistic_features(state, target_date)
+        logistic_probabilities = _probabilities(
+            logistic_model.decision_scores(logistic_features)
+        )
         target_ranks = {
             name: sorted(
                 range(CODE_COUNT),
@@ -1345,10 +1501,15 @@ def subperiod_drift_check(
             + 1
             for name, model_probabilities in probabilities.items()
         }
+        logistic_rank = sorted(
+            range(CODE_COUNT),
+            key=lambda code: (-logistic_probabilities[code], code),
+        ).index(target_code)
         target_period = period_data[year_to_period[target_date.year]]
         target_period["observations"] += 1
         target_period["heuristic_hits"] += int(target_ranks["heuristic"] <= 10)
         target_period["ml_hits"] += int(target_ranks["statistical_ml"] <= 10)
+        target_period["logistic_hits"] += int(logistic_rank < 10)
         for name in ("heuristic", "statistical_ml"):
             probability = probabilities[name][target_code]
             metric_name = "heuristic" if name == "heuristic" else "statistical_ml"
@@ -1358,6 +1519,13 @@ def subperiod_drift_check(
                 - 2 * probability
                 + 1
             )
+        logistic_probability = logistic_probabilities[target_code]
+        target_period["logistic_log_loss"] += -math.log(logistic_probability)
+        target_period["logistic_brier"] += (
+            sum(value * value for value in logistic_probabilities)
+            - 2 * logistic_probability
+            + 1
+        )
         for name in EXTRA_MODEL_NAMES:
             model_probabilities = _probabilities(
                 extra_scores[name][target_offset]
@@ -1375,6 +1543,7 @@ def subperiod_drift_check(
                 - 2 * probability
                 + 1
             )
+        logistic_model.update(logistic_features, target_code)
         state.add((target_date, target_code), rolling_window)
 
     drift_rows: List[PeriodDriftRow] = []
@@ -1384,17 +1553,23 @@ def subperiod_drift_check(
         if observations:
             heuristic_hit_10 = data["heuristic_hits"] / observations
             ml_hit_10 = data["ml_hits"] / observations
+            logistic_hit_10 = data["logistic_hits"] / observations
             heuristic_log_loss = data["heuristic_log_loss"] / observations
             ml_log_loss = data["statistical_ml_log_loss"] / observations
+            logistic_log_loss = data["logistic_log_loss"] / observations
             heuristic_brier = data["heuristic_brier"] / observations
             ml_brier = data["statistical_ml_brier"] / observations
+            logistic_brier = data["logistic_brier"] / observations
         else:
             heuristic_hit_10 = None
             ml_hit_10 = None
+            logistic_hit_10 = None
             heuristic_log_loss = None
             ml_log_loss = None
+            logistic_log_loss = None
             heuristic_brier = None
             ml_brier = None
+            logistic_brier = None
         extra_kwargs: Dict[str, Optional[float]] = {}
         for name in EXTRA_MODEL_NAMES:
             bucket = data["extra"][name]
@@ -1426,6 +1601,9 @@ def subperiod_drift_check(
                     if observations >= MIN_SUBPERIOD_OBSERVATIONS
                     else "insufficient_data"
                 ),
+                logistic_hit_10=logistic_hit_10,
+                logistic_log_loss=logistic_log_loss,
+                logistic_brier=logistic_brier,
                 **extra_kwargs,
             )
         )
@@ -1587,6 +1765,7 @@ def format_report(report: BenchmarkReport) -> str:
             ),
         ]
     )
+    lines.append(format_validation_diagnostics(report))
     return "\n".join(lines)
 
 
@@ -1654,7 +1833,11 @@ def format_drift_report(rows: Sequence[PeriodDriftRow]) -> str:
             f"{display_metric(row.ml_brier)} | {row.status}"
         )
         lines.append(
-            "  Random Forest: Hit@10="
+            "  Logistic ML: Hit@10="
+            f"{display_rate(row.logistic_hit_10)} "
+            f"Log-loss={display_metric(row.logistic_log_loss)} "
+            f"Brier={display_metric(row.logistic_brier)} | "
+            "Random Forest: Hit@10="
             f"{display_rate(row.random_forest_hit_10)} "
             f"Log-loss={display_metric(row.random_forest_log_loss)} "
             f"Brier={display_metric(row.random_forest_brier)} | "
@@ -1667,6 +1850,7 @@ def format_drift_report(rows: Sequence[PeriodDriftRow]) -> str:
             f"Log-loss={display_metric(row.catboost_log_loss)} "
             f"Brier={display_metric(row.catboost_brier)}"
         )
+    lines.append(format_drift_stability(rows))
     return "\n".join(lines)
 
 
@@ -1700,16 +1884,45 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=5,
         help="calendar years per sub-period drift bucket (default: 5)",
     )
+    parser.add_argument(
+        "--source-ref",
+        default=None,
+        help=(
+            "optional source_ref filter for benchmarks (default: all stored "
+            "sources, including legacy rows)"
+        ),
+    )
+    parser.add_argument(
+        "--include-legacy",
+        action="store_true",
+        help="compatibility flag; all stored sources are included by default",
+    )
     arguments = parser.parse_args(argv)
     if arguments.drift_years < 1:
         parser.error("--drift-years must be a positive integer.")
-    rows = LotteryRepository().fetch_benchmark_records()
+    repository = LotteryRepository()
+    if arguments.source_ref:
+        rows = repository.fetch_benchmark_records(
+            source_ref=arguments.source_ref
+        )
+        source_ref_filter: Optional[str] = arguments.source_ref
+    else:
+        rows = repository.fetch_benchmark_records()
+        source_ref_filter = None
     if arguments.check_coverage:
-        print(format_coverage_report(scan_draw_coverage(rows)))
+        print(
+            format_coverage_report(
+                scan_draw_coverage(
+                    rows,
+                    source_ref=source_ref_filter,
+                )
+            )
+        )
     report = walk_forward_benchmark(
         rows,
         min_history=arguments.min_history,
         rolling_window=arguments.rolling_window,
+        source_ref=source_ref_filter,
     )
     print(format_report(report))
     print(
@@ -1719,6 +1932,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 min_history=arguments.min_history,
                 rolling_window=arguments.rolling_window,
                 period_years=arguments.drift_years,
+                source_ref=source_ref_filter,
             )
         )
     )

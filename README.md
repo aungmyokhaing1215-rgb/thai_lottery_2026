@@ -73,6 +73,23 @@ ISO and Thai dates, converts Buddhist Era years to Gregorian years, skips
 malformed rows and duplicate draw dates in the import batch, and upserts by
 `draw_date`.
 
+Legacy estimated-date rows (`1969-01-01` through `2006-12-16`,
+`source_ref = calendar_1969_2006_estimated_date`) are seeded separately and
+never overwrite verified rows:
+
+```powershell
+python -m db.seed_legacy_3up db\thai_lottery_3up_1969_2006.csv
+```
+
+The seeder validates dates strictly `<= 2006-12-16`, six-digit First Prize,
+three-digit 3UP and non-empty `source_ref`, uses `INSERT IGNORE`, is idempotent
+on re-import, and reports total/valid/inserted/ignored/duplicates/invalid/skipped
+counts. Database queries can filter by `source_ref`. Benchmark, drift,
+watchlist, coverage and feature-ablation layers load **all stored DB rows by
+default** (currently both verified and legacy sources) and automatically pick
+up newly imported draws; pass `source_ref=DEFAULT_SOURCE_REF` (or a specific
+source/CLI `--source-ref`) only when a subset is explicitly wanted.
+
 ## Experimental benchmark
 
 An optional historical benchmark compares a uniform random reference with a
@@ -96,6 +113,20 @@ small sample: at least 30 held-out draws are required before any nominal
 above/below/inconclusive verdict is shown; fewer draws display
 `INSUFFICIENT DRAWS` and the report/analyst state that no model verdict can be
 made yet.
+
+Exploratory diagnostics include block-bootstrap Hit@10 confidence checks and
+block sign-flip log-loss improvement tests (in the raw report and the
+**Watchlist Diagnostics** view), plus drift-stability min/max/range summaries
+across evaluated 5-year periods. Feature ablation lives in
+`python -m services.feature_ablation` (or `run_feature_ablation()`): it compares
+the baseline digit-position logistic feature set against adding
+`exp_recency`, `prev_digits`, and `digit_gap` on the same chronological outer
+folds. Watchlist probabilities are temperature-scaled using only validation
+draws before the latest target when at least 30 validation draws exist; the
+Watchlist Diagnostics view compares Top-K probability mass with the uniform
+`K × 0.10%` reference alongside per-model entropy (uniform `ln(1000) ≈ 6.908`)
+and a top-K consensus/overlap table. All of these remain exploratory and do
+not establish predictive edge.
 
 After setting up the database, run:
 

@@ -6,7 +6,11 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from db.repository import LotteryRepository
+from db.repository import (
+    DEFAULT_SOURCE_REF,
+    LEGACY_SOURCE_REF,
+    LotteryRepository,
+)
 
 
 class FakeCursor:
@@ -142,8 +146,39 @@ class LotteryRepositoryTests(unittest.TestCase):
             rows = repository.fetch_benchmark_records()
 
         self.assertIn("ORDER BY draw_date ASC", connection.executed[0][0])
+        self.assertNotIn("WHERE", connection.executed[0][0])
+        self.assertEqual(connection.executed[0][1], ())
         self.assertEqual(len(rows), 2)
         self.assertTrue(connection.closed)
+
+    def test_benchmark_and_query_layers_support_source_ref_filters(self):
+        connection = FakeConnection(rows=[])
+        repository = LotteryRepository(self.config)
+
+        with patch("db.repository.mysql.connector.connect", return_value=connection):
+            repository.fetch_benchmark_records()
+            repository.fetch_benchmark_records(source_ref=LEGACY_SOURCE_REF)
+            repository.fetch_benchmark_records(source_ref=DEFAULT_SOURCE_REF)
+            repository.fetch_records(
+                source_ref=LEGACY_SOURCE_REF,
+                limit=5,
+            )
+
+        default_query, default_params = connection.executed[0]
+        self.assertNotIn("WHERE", default_query)
+        self.assertEqual(default_params, ())
+
+        legacy_query, legacy_params = connection.executed[1]
+        self.assertIn("WHERE source_ref = %s", legacy_query)
+        self.assertEqual(legacy_params, (LEGACY_SOURCE_REF,))
+
+        verified_query, verified_params = connection.executed[2]
+        self.assertIn("WHERE source_ref = %s", verified_query)
+        self.assertEqual(verified_params, (DEFAULT_SOURCE_REF,))
+
+        records_query, records_params = connection.executed[3]
+        self.assertIn("source_ref = %s", records_query)
+        self.assertEqual(records_params, (LEGACY_SOURCE_REF, 5, 0))
 
     def test_connection_can_create_database_and_table_on_request(self):
         server_connection = FakeConnection()

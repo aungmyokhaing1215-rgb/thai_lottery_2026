@@ -1,81 +1,82 @@
 Historical heuristic only — benchmark is currently INCONCLUSIVE vs. uniform random.
 Ranker Probability = softmax over all 1,000 codes; uncalibrated and not a prediction.
+Prior-only temperature: Heuristic T=50.00, Statistical ML T=50.00, Logistic ML T=0.19, Random Forest T=50.00, XGBoost T=50.00, CatBoost T=50.00
 Latest draw: 2026-12-17 | Tentative next draw date; verify official GLO schedule: 2027-01-01
 
 Heuristic
 Rank	3UP	Ranker Score	Ranker Probability	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
-1	212	-3.8165	1.00%	7	1/100	5	One pair	Prior frequency, lag, month/day and rolling digits; recent 1/100.
-2	972	-3.8203	1.00%	22	1/100	18	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
-3	519	-3.8781	0.94%	94	1/100	15	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
-4	684	-4.7649	0.39%	244	0/100	18	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
-5	395	-4.7669	0.39%	68	1/100	17	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
-6	371	-4.8186	0.37%	259	0/100	11	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
-7	902	-4.8721	0.35%	307	0/100	11	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
-8	706	-4.8807	0.34%	23	1/100	13	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
-9	391	-4.8861	0.34%	153	0/100	13	All distinct	Prior frequency, lag, month/day and rolling digits; recent 0/100.
-10	605	-4.8952	0.34%	83	1/100	11	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/100.
+1	212	-3.8839	0.11%	7	1/400	5	One pair	Prior frequency, lag, month/day and rolling digits; recent 1/400.
+2	972	-3.8846	0.11%	22	2/400	18	All distinct	Prior frequency, lag, month/day and rolling digits; recent 2/400.
+3	519	-3.9187	0.10%	94	2/400	15	All distinct	Prior frequency, lag, month/day and rolling digits; recent 2/400.
+4	684	-4.7916	0.10%	244	3/400	18	All distinct	Prior frequency, lag, month/day and rolling digits; recent 3/400.
+5	395	-4.8050	0.10%	68	2/400	17	All distinct	Prior frequency, lag, month/day and rolling digits; recent 2/400.
+6	371	-4.8126	0.10%	259	2/400	11	All distinct	Prior frequency, lag, month/day and rolling digits; recent 2/400.
+7	227	-4.8544	0.10%	40	2/400	11	One pair	Prior frequency, lag, month/day and rolling digits; recent 2/400.
+8	391	-4.8957	0.10%	153	3/400	13	All distinct	Prior frequency, lag, month/day and rolling digits; recent 3/400.
+9	706	-4.9318	0.10%	23	1/400	13	All distinct	Prior frequency, lag, month/day and rolling digits; recent 1/400.
+10	577	-4.9335	0.10%	403	0/400	19	One pair	Prior frequency, lag, month/day and rolling digits; recent 0/400.
 
 Statistical ML
 Rank	3UP	Ranker Score	Ranker Probability	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
-1	377	-4.7953	0.27%	44	1/100	17	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
-2	684	-4.8267	0.26%	244	0/100	18	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
-3	417	-4.9640	0.22%	92	1/100	12	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
-4	387	-4.9747	0.22%	14	1/100	18	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
-5	867	-4.9800	0.22%	56	1/100	21	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
-6	324	-4.9843	0.22%	34	1/100	9	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
-7	411	-4.9900	0.22%	93	1/100	6	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
-8	227	-4.9905	0.22%	40	1/100	11	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
-9	391	-4.9971	0.22%	153	0/100	13	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
-10	907	-5.1752	0.18%	89	1/100	16	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+1	377	-4.7953	0.10%	44	2/400	17	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
+2	684	-4.8267	0.10%	244	3/400	18	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+3	417	-4.9640	0.10%	92	3/400	12	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+4	387	-4.9747	0.10%	14	2/400	18	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+5	867	-4.9800	0.10%	56	3/400	21	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+6	324	-4.9843	0.10%	34	3/400	9	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+7	411	-4.9900	0.10%	93	1/400	6	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
+8	227	-4.9905	0.10%	40	2/400	11	One pair	Smoothed prior-only lag-1 transition and positional digit-class score.
+9	391	-4.9971	0.10%	153	3/400	13	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
+10	907	-5.1752	0.10%	89	1/400	16	All distinct	Smoothed prior-only lag-1 transition and positional digit-class score.
 
 Logistic ML
 Rank	3UP	Ranker Score	Ranker Probability	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
-1	705	-0.6954	0.11%	Not seen	0/100	12	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-2	704	-0.6956	0.11%	278	0/100	11	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-3	707	-0.6985	0.11%	401	0/100	14	One pair	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-4	706	-0.7056	0.11%	23	1/100	13	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-5	708	-0.7060	0.11%	Not seen	0/100	15	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-6	702	-0.7073	0.11%	Not seen	0/100	9	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-7	605	-0.7074	0.11%	83	1/100	11	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-8	709	-0.7075	0.11%	Not seen	0/100	16	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-9	604	-0.7076	0.11%	Not seen	0/100	10	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
-10	607	-0.7106	0.11%	Not seen	0/100	13	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+1	707	-0.6488	0.14%	401	0/400	14	One pair	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+2	704	-0.6513	0.14%	278	2/400	11	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+3	705	-0.6534	0.14%	Not seen	0/400	12	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+4	706	-0.6595	0.13%	23	1/400	13	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+5	607	-0.6598	0.13%	Not seen	0/400	13	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+6	708	-0.6601	0.13%	Not seen	0/400	15	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+7	807	-0.6602	0.13%	108	1/400	15	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+8	702	-0.6610	0.13%	Not seen	0/400	9	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+9	407	-0.6613	0.13%	Not seen	0/400	11	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
+10	604	-0.6623	0.13%	Not seen	0/400	10	All distinct	Online L2-regularized multinomial logistic regression over prior-only global, rolling and transition digit distributions.
 
 Random Forest
 Rank	3UP	Ranker Score	Ranker Probability	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
-1	673	-4.9744	0.69%	321	0/100	16	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-2	672	-5.1176	0.60%	234	0/100	15	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-3	773	-5.2040	0.55%	Not seen	0/100	17	One pair	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-4	653	-5.2329	0.53%	446	0/100	14	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-5	273	-5.2634	0.52%	Not seen	0/100	12	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-6	623	-5.3028	0.50%	200	0/100	11	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-7	772	-5.3472	0.48%	Not seen	0/100	16	One pair	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-8	652	-5.3761	0.46%	91	1/100	13	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-9	272	-5.4066	0.45%	85	1/100	11	One pair	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
-10	622	-5.4460	0.43%	Not seen	0/100	10	One pair	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+1	223	-4.5847	0.11%	167	1/400	7	One pair	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+2	623	-4.7107	0.11%	200	1/400	11	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+3	253	-4.8517	0.11%	Not seen	0/400	10	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+4	203	-4.8922	0.11%	0	1/400	5	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+5	222	-4.9098	0.11%	399	1/400	6	Triple	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+6	213	-4.9232	0.11%	Not seen	0/400	6	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+7	653	-4.9777	0.11%	446	0/400	14	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+8	603	-5.0182	0.11%	67	2/400	9	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+9	622	-5.0358	0.11%	Not seen	0/400	10	One pair	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
+10	613	-5.0492	0.11%	Not seen	0/400	10	All distinct	Random Forest digit-position model over prior-only global, rolling, transition and calendar features.
 
 XGBoost
 Rank	3UP	Ranker Score	Ranker Probability	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
-1	653	-5.2436	0.53%	446	0/100	14	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-2	453	-5.3091	0.49%	81	1/100	12	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-3	663	-5.3194	0.49%	Not seen	0/100	15	One pair	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-4	463	-5.3850	0.46%	Not seen	0/100	13	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-5	623	-5.4392	0.43%	200	0/100	11	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-6	693	-5.4895	0.41%	Not seen	0/100	18	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-7	423	-5.5047	0.41%	Not seen	0/100	9	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-8	493	-5.5551	0.39%	Not seen	0/100	16	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-9	659	-5.5615	0.38%	Not seen	0/100	20	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
-10	673	-5.5892	0.37%	321	0/100	16	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+1	663	-5.0111	0.10%	Not seen	0/400	15	One pair	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+2	661	-5.1988	0.10%	146	1/400	13	One pair	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+3	653	-5.2137	0.10%	446	0/400	14	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+4	664	-5.2432	0.10%	Not seen	0/400	16	One pair	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+5	693	-5.3239	0.10%	Not seen	0/400	18	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+6	623	-5.3563	0.10%	200	1/400	11	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+7	463	-5.3650	0.10%	Not seen	0/400	13	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+8	669	-5.3999	0.10%	101	1/400	21	One pair	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+9	651	-5.4014	0.10%	Not seen	0/400	12	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
+10	673	-5.4078	0.10%	321	1/400	16	All distinct	XGBoost gradient-boosting digit-position model over prior-only global, rolling, transition and calendar features.
 
 CatBoost
 Rank	3UP	Ranker Score	Ranker Probability	Gap (draws)	Rolling Freq	Digit Sum	Pattern	Reason
-1	623	-4.4617	1.15%	200	0/100	11	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-2	629	-4.6500	0.96%	21	1/100	17	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-3	653	-4.6910	0.92%	446	0/100	14	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-4	620	-4.7936	0.83%	Not seen	0/100	8	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-5	663	-4.7943	0.83%	Not seen	0/100	15	One pair	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-6	673	-4.8473	0.78%	321	0/100	16	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-7	659	-4.8793	0.76%	Not seen	0/100	20	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-8	624	-4.9110	0.74%	Not seen	0/100	12	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-9	669	-4.9826	0.69%	101	0/100	21	One pair	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
-10	650	-5.0229	0.66%	184	0/100	11	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+1	669	-4.4245	0.11%	101	1/400	21	One pair	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+2	629	-4.6986	0.11%	21	2/400	17	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+3	663	-4.9375	0.11%	Not seen	0/400	15	One pair	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+4	664	-4.9422	0.11%	Not seen	0/400	16	One pair	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+5	660	-5.0190	0.10%	Not seen	0/400	12	One pair	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+6	666	-5.0267	0.10%	Not seen	0/400	18	Triple	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+7	659	-5.0305	0.10%	Not seen	0/400	20	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+8	469	-5.0399	0.10%	Not seen	0/400	19	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+9	269	-5.1211	0.10%	291	1/400	17	All distinct	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.
+10	668	-5.1763	0.10%	Not seen	0/400	20	One pair	CatBoost (HistGradientBoosting fallback) digit-position model over prior-only global, rolling, transition and calendar features.

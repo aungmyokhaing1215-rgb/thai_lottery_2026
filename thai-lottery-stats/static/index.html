@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thai Lottery Intelligence</title>
+<script>
+  // HyperUI light-first theme — no-FOUC (mirror of app.js applyTheme). storage key lottery_theme
+  (function () {
+    var t = 'light';
+    try { var s = localStorage.getItem('lottery_theme'); if (s === 'light' || s === 'dark') t = s; } catch (e) {}
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Thai:wght@300;400;500;600;700&family=Noto+Sans+Thai:wght@300;400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css?v=retire-formulas-20261223">
+</head>
+<body>
+
+<a class="skip-link" href="#main">ข้ามเมนูไปเนื้อหา</a>
+
+<nav id="sidebar" aria-label="เมนูหลัก">
+  <div class="logo">
+    <div class="logo-title">🎯 Lottery Intel</div>
+    <div class="logo-sub">Thai Stats Dashboard</div>
+  </div>
+  <div id="sidebar-nav" class="nav">
+    <button type="button" class="nav-item active" data-page="dashboard" aria-current="page"><span class="nav-icon" aria-hidden="true">📊</span>Dashboard</button>
+    <button type="button" class="nav-item" data-page="frequency"><span class="nav-icon" aria-hidden="true">📋</span>ตารางความถี่</button>
+    <button type="button" class="nav-item" data-page="predict"><span class="nav-icon" aria-hidden="true">🔮</span>ทำนาย / สูตร</button>
+    <button type="button" class="nav-item" data-page="mix"><span class="nav-icon" aria-hidden="true">🤷</span>ไม่รู้ซื้ออะไรดี</button>
+    <button type="button" class="nav-item" data-page="buyplan"><span class="nav-icon" aria-hidden="true">🧾</span>จัดชุดซื้อ</button>
+    <button type="button" class="nav-item" data-page="history"><span class="nav-icon" aria-hidden="true">📅</span>ผลย้อนหลัง</button>
+    <button type="button" class="nav-item" data-page="backtest"><span class="nav-icon" aria-hidden="true">⚗️</span>Backtest</button>
+  </div>
+  <button type="button" id="nav-scroll-control" class="nav-scroll-control" aria-label="เลื่อนเมนูไปทางขวา" aria-controls="sidebar-nav" onclick="scrollSidebarNav()" hidden><span aria-hidden="true">→</span></button>
+  <div class="sidebar-footer">
+    <div id="sidebar-draw-date" style="font-size:.72rem;color:var(--text3);margin-bottom:8px;text-align:center;display:none">
+      <span style="color:var(--text2)">งวดล่าสุด:</span> <span id="sidebar-draw-date-val" style="color:var(--gold2);font-weight:600"></span>
+    </div>
+    <button class="refresh-btn" onclick="refreshData()">↻ รีเฟรชข้อมูล</button>
+    <button class="theme-toggle-btn" id="theme-toggle" onclick="toggleTheme()" title="สลับโหมดมืด/สว่าง" aria-label="สลับโหมดมืด/สว่าง" aria-pressed="false">🌙</button>
+  </div>
+</nav>
+<script id="theme-toggle-state-sync">
+  document.getElementById('theme-toggle')?.setAttribute('aria-pressed', String(document.documentElement.dataset.theme === 'dark'));
+</script>
+
+<main id="main" tabindex="-1">
+<details class="shared-data-health">
+  <summary><span id="shared-data-summary" role="status" aria-live="polite">ยังไม่ได้ตรวจสถานะข้อมูล</span></summary>
+  <div id="shared-data-details" aria-busy="false"></div>
+  <div class="shared-data-actions"><button type="button" id="shared-data-read" class="btn btn-secondary" onclick="loadDataStatus()">ตรวจสถานะอีกครั้ง</button><button type="button" class="btn btn-secondary" onclick="exportLocalReports()">ส่งออกบันทึกในเบราว์เซอร์</button></div>
+  <p class="ctrl-hint">ตรวจจากแคชเดิมในเครื่อง · วันที่ตรวจไม่ใช่เวลาที่ดึงผลรางวัลใหม่ · การส่งออกเก็บเฉพาะบันทึกของเบราว์เซอร์นี้</p>
+</details>
+
+<!-- DASHBOARD -->
+<div class="page active" id="page-dashboard">
+  <div class="dash-hero">
+    <div class="card card-glass dash-hero-main">
+      <div class="dash-hero-top">
+        <div>
+          <h1 class="page-title" style="margin-bottom:2px">Dashboard</h1>
+          <div class="page-sub" style="margin-bottom:0">ภาพรวมข้อมูลหวยไทยและจุดที่ควรดูต่อ</div>
+        </div>
+        <div id="dash-data-status" class="dash-status warn" role="status" aria-live="polite" aria-atomic="true">กำลังโหลดข้อมูล</div>
+      </div>
+      <div class="dash-latest-ticket">
+        <div>
+          <h2 class="card-title">รางวัลที่ 1 ล่าสุด</h2>
+          <div class="dash-prize-large" id="s-prize1"></div>
+        </div>
+        <div class="dash-result-grid" id="latest-draw-detail"></div>
+      </div>
+      <div class="dash-actions">
+        <button class="btn btn-primary" onclick="loadP1Widget()">ทำนายงวดถัดไป</button>
+        <button class="btn btn-secondary" onclick="showPage('formula')">เปิดสูตรคำนวณ</button>
+        <button class="btn btn-secondary" onclick="showPage('history')">ดูผลย้อนหลัง</button>
+      </div>
+    </div>
+    <div class="dash-side-stack">
+      <div class="card card-glass dash-kpi">
+        <h2 class="card-title">งวดถัดไป</h2>
+        <div id="countdown-val" style="font-family:'IBM Plex Mono',monospace;font-size:1.4rem;font-weight:700;color:var(--gold2);letter-spacing:1px">—</div>
+        <div id="countdown-date" style="font-size:.78rem;color:var(--text3);margin-top:4px"></div>
+      </div>
+      <div class="card card-glass dash-kpi">
+        <h2 class="card-title">ข้อมูลล่าสุด</h2>
+        <div class="stat-val" id="s-date" style="font-size:1.05rem">—</div>
+        <div class="stat-sub" id="dash-cache-info">—</div>
+      </div>
+      <div class="card card-glass dash-kpi">
+        <h2 class="card-title">งวดทั้งหมด</h2>
+        <div class="stat-val" id="s-total">—</div>
+        <div class="stat-sub" id="dash-range">—</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="dash-insight-grid">
+    <div class="card">
+      <div class="dash-card-head">
+        <h2 class="card-title">Top 10 เลข 3 ตัวบนออกบ่อยสุด (12 เดือน)</h2>
+        <button class="dash-link" onclick="showPage('frequency')">ดูตารางความถี่</button>
+      </div>
+      <p class="dash-card-note">เรียงตามจำนวนครั้งในช่วง 12 เดือนล่าสุด · ถ้าเสมอกันใช้ความถี่สะสมย้อนหลัง แล้วเรียงเลข</p>
+      <div id="hot-list"></div>
+    </div>
+    <div class="card">
+      <div class="dash-card-head">
+        <h2 class="card-title">5 งวดล่าสุด</h2>
+        <button class="dash-link" onclick="showPage('history')">ดูทั้งหมด</button>
+      </div>
+      <div id="recent-compact" class="dash-recent-compact"></div>
+    </div>
+    <div class="card">
+      <div class="dash-card-head">
+        <h2 class="card-title">สูตรเด่นงวดนี้</h2>
+        <button class="dash-link" onclick="showPage('formula')">เปิดสูตร</button>
+      </div>
+      <div id="dashboard-formula-picks" class="dash-formula-list"><div class="dash-empty">กำลังจัดอันดับสูตร...</div></div>
+    </div>
+  </div>
+
+  <div class="card" id="p1-widget-card">
+    <div class="dash-card-head">
+      <h2 class="card-title">Prize1 Prediction <span id="p1-widget-date" style="color:var(--text3);font-size:.8rem;font-weight:400"></span></h2>
+      <div style="display:flex;gap:8px;align-items:center">
+        <label class="ctrl-label" for="dash-date" style="margin:0;white-space:nowrap;font-size:.78rem">งวด</label>
+        <select id="dash-date" onchange="loadP1Widget()" style="font-size:.78rem;padding:3px 6px"></select>
+        <button class="dash-link" onclick="showPage('predict')">ไปหน้าทำนาย</button>
+      </div>
+    </div>
+    <div id="p1-widget-body" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-height:56px">
+      <span style="color:var(--text3);font-size:.85rem">กำลังเตรียมการทำนาย...</span>
+    </div>
+    <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn btn-secondary" style="padding:6px 12px;font-size:.78rem" onclick="loadP1Widget()">คำนวณใหม่</button>
+      <span id="p1-widget-lift" style="font-size:.75rem;color:var(--text3)"></span>
+    </div>
+  </div>
+  <div class="card"><div class="dash-card-head"><h2 class="card-title">15 งวดล่าสุด</h2><button class="dash-link" onclick="showPage('history')">เปิดหน้าผลย้อนหลัง</button></div>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลรางวัล 15 งวดล่าสุด เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม"><table id="recent-tbl">
+      <caption class="sr-only">ผลรางวัล 15 งวดล่าสุด</caption>
+      <thead><tr><th>วันที่</th><th>รางวัลที่ 1</th><th>3 บน</th><th>2 บน</th><th>3 หน้า 1</th><th>3 หน้า 2</th><th>3 ล่าง 1</th><th>3 ล่าง 2</th><th>2 ล่าง</th></tr></thead>
+      <tbody id="recent-tbody"></tbody>
+    </table></div>
+  </div>
+</div>
+
+<!-- DECISION CENTER -->
+<!-- FREQUENCY -->
+<div class="page" id="page-frequency">
+  <h1 class="page-title">ตารางความถี่</h1>
+  <div class="page-sub">จำนวนครั้งที่เลขออก + เลขที่ไม่เคยออก</div>
+  <div class="ctrl-row">
+    <div class="ctrl-group"><label class="ctrl-label" for="freq-col">ประเภท</label><select id="freq-col" onchange="loadFreq()"></select></div>
+    <div class="ctrl-group"><label class="ctrl-label" for="freq-top">Top N</label><select id="freq-top" onchange="loadFreq()"><option value="30">30</option><option value="50">50</option><option value="100">100</option><option value="200">200</option></select></div>
+  </div>
+  <div id="freq-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="grid-2">
+    <div class="card">
+      <h2 class="card-title">อันดับความถี่</h2>
+      <div class="tbl-wrap" tabindex="0" role="region" aria-label="อันดับความถี่ เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:480px;overflow-y:auto">
+        <table><caption class="sr-only">อันดับความถี่ของเลขตามประเภทที่เลือก</caption><thead><tr><th>#</th><th>เลข</th><th>จำนวนครั้ง</th><th>อัตรา %</th><th>ความถี่</th></tr></thead>
+        <tbody id="freq-tbody"></tbody></table>
+      </div>
+    </div>
+    <div>
+      <div class="card" style="margin-bottom:16px"><h2 class="card-title">เลขที่ไม่เคยออกเลย</h2><div id="never-list" style="line-height:1.8"></div></div>
+      <div class="card"><h2 class="card-title">Top 20 Bar Chart</h2><div style="height:260px"><canvas id="freq-chart" role="img" aria-label="กราฟแท่ง Top 20 เลขที่ออกบ่อย"></canvas></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- HOT/COLD -->
+<!-- PREDICT -->
+<div class="page" id="page-predict">
+  <h1 class="page-title">🔮 คำนวณเลขงวดหน้า</h1>
+  <div class="page-sub">ทำนายและสูตรคำนวณเลขเด็ดทุกประเภทรางวัล</div>
+  <details class="card" id="first-prize-panel">
+    <summary>ติดตามเลขล่วงหน้า · รางวัลที่ 1 <span class="first-prize-chevron" aria-hidden="true">▾</span></summary>
+    <div class="first-prize-content">
+      <div class="first-prize-overview">
+        <p>บันทึกเลขก่อนออกรางวัล แล้วเทียบกับรางวัลที่ 1 แบบตรงครบ 6 หลัก</p>
+        <div class="first-prize-badges"><span>5 เลข/วิธี</span><span>รับผลส่งครั้งแรกต่อวิธี/งวด</span></div>
+      </div>
+      <div class="first-prize-action-grid">
+        <button type="button" class="btn" onclick="FirstPrizeFeature.formulas()">คำนวณและล็อกสูตรเลขเต็ม + Mix</button>
+        <button type="button" class="btn" onclick="FirstPrizeFeature.predict()">ล็อก 5 เลขแรกจากผลทำนายปัจจุบัน</button>
+      </div>
+      <div class="first-prize-utility-row">
+        <button type="button" class="btn btn-secondary" onclick="FirstPrizeFeature.board()">อ่านทะเบียน / ผลงวดใหม่</button>
+        <button type="button" class="btn btn-secondary" onclick="FirstPrizeFeature.exportRecords()">ส่งออกทะเบียน JSON</button>
+      </div>
+      <details class="first-prize-rules">
+        <summary>วิธีและกติกาการทดลอง</summary>
+        <p>ใช้ผลส่งครั้งแรกของแต่ละวิธีและงวด · ทุกวิธีเป็นการทดลอง ไม่มีการเลื่อนสถานะอัตโนมัติ · คะแนนจัดอันดับและเสียงโหวตไม่ใช่ความน่าจะเป็นชนะ</p>
+      </details>
+      <p id="first-prize-status" role="status" aria-live="polite">ยังไม่ได้อ่านหรือคำนวณทะเบียน</p>
+      <div id="first-prize-board"></div>
+    </div>
+  </details>
+  <div class="predict-workflow-cue" aria-label="ลำดับการใช้งาน"><span>01 <b>เลือกงวด</b></span><i aria-hidden="true"></i><span>02 <b>เลือกมุมมอง</b></span><i aria-hidden="true"></i><span>03 <b>คำนวณและอ่านผล</b></span></div>
+  <details class="prediction-method-guide"><summary>ดูความต่างของแต่ละวิธี</summary>
+    <div class="prediction-method-grid">
+      <button type="button" onclick="choosePredictionMethod('predict')"><strong>ทำนายสถิติ</strong><span>จัดอันดับด้วยหลายสัญญาณ เลือกจำนวนเลขและรูปแบบการคัดได้</span></button>
+      <button type="button" onclick="choosePredictionMethod('formula')"><strong>สูตรคำนวณ</strong><span>ดูผลจากกลุ่มสูตร และเปรียบเทียบวิธีคำนวณของแต่ละกลุ่ม</span></button>
+      <button type="button" onclick="choosePredictionMethod('decision')"><strong>สรุปงวดนี้</strong><span>รวมผลและแหล่งที่สนับสนุนเลข พร้อมบันทึกสรุปแรกของงวด</span></button>
+      <button type="button" onclick="choosePredictionMethod('mix')"><strong>Mix</strong><span>ผสมเสียงโหวตรายหลักจากกลุ่มสูตรเป็นเลข 6 หลัก</span></button>
+    </div>
+  </details>
+  <div class="card pred-shared-bar">
+    <div class="pred-shared-controls">
+      <div class="ctrl-group"><label class="ctrl-label" for="shared-draw-date">งวดหลัก</label><select id="shared-draw-date" onchange="syncSharedDrawDate(this.value,true)"></select></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="shared-lottery-focus">ประเภทหวย</label><select id="shared-lottery-focus" onchange="applySharedLotteryFocus()">
+        <option value="">ทุกประเภท</option>
+        <option value="prize1">รางวัลที่ 1</option>
+        <option value="top3">3 ตัวบน</option>
+        <option value="front3">หน้า 3</option>
+        <option value="back3">ท้าย 3</option>
+        <option value="bottom2">ท้าย 2 ล่าง</option>
+      </select></div>
+    </div>
+    <div class="pred-shared-actions">
+      <button type="button" id="pred-primary-run" class="btn btn-primary" onclick="runSharedPrimaryAction()">ทำนายทุกประเภท</button>
+    </div>
+  </div>
+  <!-- Main page tabs -->
+  <div class="pred-page-tabs" role="group" aria-label="มุมมองในหน้าทำนาย" style="display:flex;gap:6px;margin-bottom:18px">
+    <button type="button" id="pred-main-btn-predict" class="pred-main-tab-btn active" aria-pressed="true" aria-controls="pred-main-tab-predict" onclick="switchPredTab('predict')">🔮 ทำนาย</button>
+    <button type="button" id="pred-main-btn-formula" class="pred-main-tab-btn" aria-pressed="false" aria-controls="pred-main-tab-formula" onclick="switchPredTab('formula')">🔢 สูตรคำนวณ</button>
+    <button type="button" id="pred-main-btn-decision" class="pred-main-tab-btn" aria-pressed="false" aria-controls="pred-main-tab-decision" onclick="switchPredTab('decision')">🎯 สรุปงวดนี้</button>
+    <button type="button" id="pred-main-btn-oldver" class="pred-main-tab-btn" aria-pressed="false" aria-controls="pred-main-tab-oldver" onclick="switchPredTab('oldver')">🗄️ (OLD VER)</button>
+
+  </div>
+  <!-- Tab panel: ทำนาย -->
+  <div id="pred-main-tab-predict" class="pred-main-tab-panel">
+  <div id="predict-report-origin" class="report-origin" role="status" aria-live="polite">ยังไม่มีผลคำนวณปัจจุบัน · รายงานที่เคยบันทึกอยู่ในรายการ Snapshot</div>
+  <div class="card predict-toolbar">
+    <div class="predict-controls">
+      <div class="ctrl-group tab-local-date"><label class="ctrl-label" for="pred-date">งวด</label><select id="pred-date" onchange="syncPredictTarget(this.value)"></select></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="pred-topn">Top N</label><select id="pred-topn" aria-describedby="p1-topn-help"><option value="5">5</option><option value="10" selected>10</option><option value="15">15</option><option value="20">20</option><option value="30">30</option><option value="50">50</option></select><span id="p1-topn-help" class="ctrl-hint">จำนวนอันดับสูงสุดที่แสดง ไม่ได้เปลี่ยนคะแนนคำนวณ</span></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="p1-preset">รูปแบบการคัด</label><select id="p1-preset" aria-describedby="p1-risk-help"><option value="optimized" selected>เน้นแม่น</option><option value="balanced">สมดุล</option><option value="coverage">เน้นครอบคลุม</option></select><span id="p1-risk-help" class="ctrl-hint">เปลี่ยนวิธีจัดชุดผู้สมัคร ไม่ใช่โอกาสถูกรางวัล</span></div>
+      <details class="advanced-settings"><summary>ตัวเลือกคำนวณขั้นสูง</summary><div class="advanced-settings-grid">      <div class="ctrl-group"><label class="ctrl-label" for="p1-beam">Beam width</label><input type="number" id="p1-beam" value="500" min="50" max="1000" aria-describedby="p1-beam-help" style="width:88px"><span id="p1-beam-help" class="ctrl-hint">จำนวนสถานะผู้สมัครที่ Beam Search เก็บระหว่างขยายเลข 6 หลัก</span></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="p1-kback">Back3 Pool</label><input type="number" id="p1-kback" value="100" min="10" max="200" aria-describedby="p1-kback-help" style="width:88px"><span id="p1-kback-help" class="ctrl-hint">จำนวนเลขท้าย 3 หลักที่เก็บไว้เป็นผู้สมัคร</span></div></div></details>
+    </div>
+    <div class="predict-actions">
+      <button id="pred-save-snapshot" class="btn btn-secondary" title="คำนวณผลก่อนจึงบันทึกได้" onclick="predictSaveSnapshot()" disabled>บันทึก Snapshot</button>
+      <button class="btn btn-secondary" onclick="loadLuckyNews()">ข่าวเลขเด็ด</button>
+      <button class="btn btn-secondary" onclick="exportPredCSV()">Export CSV</button>
+    </div>
+  </div>
+  <details id="predict-snapshot-panel" class="card snapshot-details">
+    <summary><strong>Snapshot หน้าทำนาย</strong><span id="predict-snapshot-count" class="snapshot-count">0 รายการ</span></summary>
+    <div id="predict-snapshot-list" class="dc-row"></div>
+  </details>
+  <p class="predict-score-note">คะแนนนี้ใช้จัดอันดับภายในชุดคำนวณเท่านั้น ไม่ใช่ความน่าจะเป็นหรือเปอร์เซ็นต์ความมั่นใจ และยังไม่ยืนยันความแม่นยำ</p>
+  <div id="predict-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="predict-final" class="predict-final"></div>
+  <div id="predict-summary" class="predict-summary"></div>
+  <details id="predict-analysis-more" class="predict-analysis-more" hidden>
+    <summary>ดูชุดแนะนำและเลขที่มีแหล่งหนุนเพิ่มเติม</summary>
+    <div id="predict-decision-board" class="predict-decision-board"></div>
+    <div id="predict-consensus" class="predict-consensus"></div>
+  </details>
+  <div id="predict-tools" class="predict-tools">
+    <div class="predict-tool-controls">
+      <div class="ctrl-group"><label class="ctrl-label" for="predict-search">ค้นหาเลข / หมวด</label><input id="predict-search" type="search" placeholder="ค้นหาเลข / หมวด" oninput="filterPredictions()"></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="predict-group-filter">ตัวกรองหมวด</label><select id="predict-group-filter" onchange="filterPredictions()">
+        <option value="">ทุกหมวด</option>
+        <option value="prize1">รางวัลที่ 1</option>
+        <option value="top3">3 ตัวบน (อ่านจากท้ายรางวัลที่ 1)</option>
+        <option value="front3">หน้า 3</option>
+        <option value="back3">ท้าย 3</option>
+        <option value="bottom2">ท้าย 2</option>
+      </select></div>
+      <button class="btn btn-secondary" style="padding:7px 11px" onclick="resetPredictionFilters()">ล้างตัวกรอง</button>
+    </div>
+    <div id="predict-filter-count" class="predict-filter-count"></div>
+  </div>
+
+  <!-- lottery-style grid -->
+  <div id="all-pred-grid" style="display:none;margin-top:16px">
+    <!-- รางวัลที่ 1 -->
+    <div style="margin-bottom:20px">
+      <h2 class="section-h" style="background:linear-gradient(90deg,rgba(255,214,10,.12),transparent)">🏆 รางวัลที่ 1 (6 หลัก)</h2>
+      <div class="card predict-card" data-pred-group="prize1" style="border:1px solid var(--accent-border)">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px" id="p1-badges"></div>
+        <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลทำนายรางวัลที่ 1 เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:320px;overflow-y:auto">
+          <table><caption class="sr-only">อันดับเลขทำนายรางวัลที่ 1</caption><thead><tr><th>#</th><th>เลข 6 หลัก</th><th>หน้า3</th><th>ท้าย3</th><th>คะแนน</th></tr></thead>
+          <tbody id="p1-tbody"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3 ตัว row -->
+    <div class="predict-grid-4">
+      <div class="card predict-card" data-pred-group="front3" style="border-top:2px solid #4d9de0">
+        <h2 class="card-title">หน้า 3 ตัว ชุด 1</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px" id="f31-badges"></div>
+        <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลทำนายเลขหน้า 3 ตัว ชุด 1 เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:240px;overflow-y:auto">
+          <table><caption class="sr-only">อันดับเลขทำนายหน้า 3 ตัว ชุด 1</caption><thead><tr><th>#</th><th>เลข</th><th>คะแนน</th></tr></thead><tbody id="f31-tbody"></tbody></table>
+        </div>
+      </div>
+      <div class="card predict-card" data-pred-group="front3" style="border-top:2px solid #4d9de0">
+        <h2 class="card-title">หน้า 3 ตัว ชุด 2</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px" id="f32-badges"></div>
+        <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลทำนายเลขหน้า 3 ตัว ชุด 2 เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:240px;overflow-y:auto">
+          <table><caption class="sr-only">อันดับเลขทำนายหน้า 3 ตัว ชุด 2</caption><thead><tr><th>#</th><th>เลข</th><th>คะแนน</th></tr></thead><tbody id="f32-tbody"></tbody></table>
+        </div>
+      </div>
+      <div class="card predict-card" data-pred-group="back3" style="border-top:2px solid #a855f7">
+        <h2 class="card-title">ท้าย 3 ตัว ชุด 1</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px" id="b31-badges"></div>
+        <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลทำนายเลขท้าย 3 ตัว ชุด 1 เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:240px;overflow-y:auto">
+          <table><caption class="sr-only">อันดับเลขทำนายท้าย 3 ตัว ชุด 1</caption><thead><tr><th>#</th><th>เลข</th><th>คะแนน</th></tr></thead><tbody id="b31-tbody"></tbody></table>
+        </div>
+      </div>
+      <div class="card predict-card" data-pred-group="back3" style="border-top:2px solid #a855f7">
+        <h2 class="card-title">ท้าย 3 ตัว ชุด 2</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px" id="b32-badges"></div>
+        <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลทำนายเลขท้าย 3 ตัว ชุด 2 เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:240px;overflow-y:auto">
+          <table><caption class="sr-only">อันดับเลขทำนายท้าย 3 ตัว ชุด 2</caption><thead><tr><th>#</th><th>เลข</th><th>คะแนน</th></tr></thead><tbody id="b32-tbody"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2 ตัว -->
+    <div class="predict-grid-2">
+      <div class="card predict-card" data-pred-group="bottom2" style="border-top:2px solid #3dd68c">
+        <h2 class="card-title">ท้าย 2 ตัว</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px" id="bt2-badges"></div>
+        <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลทำนายเลขท้าย 2 ตัว เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:200px;overflow-y:auto">
+          <table><caption class="sr-only">อันดับเลขทำนายท้าย 2 ตัว</caption><thead><tr><th>#</th><th>เลข</th><th>คะแนน</th></tr></thead><tbody id="bt2-tbody"></tbody></table>
+        </div>
+      </div>
+      <div id="ref-section">
+        <div class="card" style="border-top:2px solid var(--border2)">
+          <h2 class="card-title">📋 งวดเดียวกันในอดีต</h2>
+          <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลทำนายอ้างอิงจากงวดเดียวกันในอดีต เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:200px;overflow-y:auto">
+            <table><caption class="sr-only">ผลรางวัลอ้างอิงจากงวดเดียวกันในอดีต</caption><thead><tr><th>วันที่</th><th>รางวัลที่1</th><th>3บน</th><th>2บน</th><th>3ล่าง1</th><th>3ล่าง2</th><th>2ล่าง</th></tr></thead><tbody id="ref-tbody"></tbody></table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ข่าวเลขเด็ด -->
+  <div id="lucky-news-section" style="margin-top:16px;display:none">
+    <h2 class="section-h lucky-news-title">📰 เลขเด็ดจากข่าว/ความเชื่อ</h2>
+    <div class="card lucky-news-card">
+      <div style="font-size:.8rem;color:var(--text3);margin-bottom:8px" id="lucky-source"></div>
+      <div style="margin-bottom:10px">
+        <div style="font-size:.75rem;color:var(--text2);margin-bottom:4px">เลข 3 ตัว</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px" id="lucky-3d"></div>
+      </div>
+      <div>
+        <div style="font-size:.75rem;color:var(--text2);margin-bottom:4px">เลข 2 ตัว</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px" id="lucky-2d"></div>
+      </div>
+      <div id="lucky-note" style="margin-top:10px;font-size:.75rem;color:var(--text3);font-style:italic"></div>
+    </div>
+  </div>
+
+  <!-- hidden compat fields for old exportPredCSV -->
+  <input type="hidden" id="pred-col" value="prize1">
+  <div id="pred-top-badges" style="display:none"></div>
+  <div id="pred-export-btn" style="display:none"></div>
+  <div id="conf-banner" style="display:none">
+    <div id="conf-score"></div><div id="conf-level"></div><div id="conf-reason"></div>
+  </div>
+  <div id="ensemble-section" style="display:none"><div id="ensemble-badges"></div><tbody id="ensemble-tbody"></tbody></div>
+  <table style="display:none"><thead id="pred-thead"></thead><tbody id="pred-tbody"></tbody></table>
+  <canvas id="pred-chart" style="display:none"></canvas>
+  </div><!-- /pred-main-tab-predict -->
+
+  <!-- Tab panel: สูตรคำนวณ -->
+  <div id="pred-main-tab-formula" class="pred-main-tab-panel" style="display:none" hidden>
+  <div id="formula-report-origin" class="report-origin" role="status" aria-live="polite">ยังไม่มีผลคำนวณปัจจุบัน</div>
+
+  <!-- ข้อมูลงวดก่อน -->
+  <div class="card formula-input-panel">
+    <div class="formula-head">
+      <div>
+        <h2 class="card-title" style="margin-bottom:2px">📌 ข้อมูลอ้างอิงจากงวดก่อน</h2>
+        <div id="f-prev-info" class="formula-reference-line">รอโหลดข้อมูลย้อนหลัง</div>
+      </div>
+      <div class="formula-head-actions">
+        <span class="formula-target-chip"><span>งวดเป้าหมาย</span><strong id="formula-target-display">ตามงวดหลัก</strong></span>
+        <button id="f-load-formula" class="btn btn-secondary" title="โหลดข้อมูลงวดก่อนจากประวัติใหม่ และแทนค่าที่แก้เอง" aria-label="โหลดข้อมูลงวดก่อนจากประวัติใหม่" onclick="autoFillFormula()">↻ โหลดงวดก่อน</button>
+        <label class="sr-only" for="f-target-date">งวดเป้าหมายที่ใช้คำนวณ</label>
+        <select id="f-target-date" aria-hidden="true" tabindex="-1" hidden></select>
+      </div>
+    </div>
+
+    <div id="formula-input-status" class="formula-input-status" role="alert" aria-live="assertive" aria-atomic="true"></div>
+    <details id="formula-manual-input" class="formula-manual-input">
+      <summary>แก้ไขข้อมูลอ้างอิงเอง <span>ใช้เมื่อข้อมูลย้อนหลังไม่ครบ</span></summary>
+      <div class="formula-section-grid">
+      <div class="formula-section">
+        <div class="formula-section-title">ผลรางวัลหลัก</div>
+        <div class="formula-fields">
+          <div><label class="ctrl-label" for="f-prize1">รางวัลที่ 1</label><input type="text" id="f-prize1" maxlength="6" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="xxxxxx" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:1rem;letter-spacing:2px"></div>
+          <div><label class="ctrl-label" for="f-top3">3 ตัวบน</label><input type="text" id="f-top3" maxlength="3" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="xxx" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:1rem"></div>
+          <div><label class="ctrl-label" for="f-bottom2">ท้าย 2 ตัว</label><input type="text" id="f-bottom2" maxlength="2" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="xx" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:1rem"></div>
+        </div>
+      </div>
+
+      <div class="formula-section">
+        <div class="formula-section-title">เลขหน้า/ท้าย 3 ตัว</div>
+        <div class="formula-fields">
+          <div><label class="ctrl-label" for="f-front3-1">หน้า 3 ตัว #1</label><input type="text" id="f-front3-1" maxlength="3" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="xxx" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:1rem"></div>
+          <div><label class="ctrl-label" for="f-front3-2">หน้า 3 ตัว #2</label><input type="text" id="f-front3-2" maxlength="3" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="xxx" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:1rem"></div>
+          <div><label class="ctrl-label" for="f-back3-1">ท้าย 3 ตัว #1</label><input type="text" id="f-back3-1" maxlength="3" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="xxx" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:1rem"></div>
+          <div><label class="ctrl-label" for="f-back3-2">ท้าย 3 ตัว #2</label><input type="text" id="f-back3-2" maxlength="3" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="xxx" style="width:100%;font-family:'IBM Plex Mono',monospace;font-size:1rem"></div>
+        </div>
+      </div>
+
+      <div class="formula-section">
+        <div class="formula-section-title">ข้อมูลเสริม</div>
+        <div class="formula-fields">
+          <div><label class="ctrl-label" for="f-drawday">งวดวันที่</label><input type="number" id="f-drawday" value="1" min="1" max="16" style="width:100%"></div>
+        </div>
+      </div>
+      </div>
+      <div class="formula-birth-actions">
+        <span class="ctrl-label">ตัวแปรเพิ่มสำหรับสูตร B</span>
+        <input type="number" id="f-bday" aria-label="วันเกิด (วัน)" title="วันเกิด (วัน)" placeholder="วัน" min="1" max="31">
+        <input type="number" id="f-bmon" aria-label="วันเกิด (เดือน)" title="วันเกิด (เดือน)" placeholder="เดือน" min="1" max="12">
+        <input type="number" id="f-byear" aria-label="วันเกิด (ปี พ.ศ.)" title="วันเกิด (ปี พ.ศ.)" placeholder="ปี พ.ศ." min="2480" max="2580">
+      </div>
+    </details>
+    <div class="formula-actions">
+      <div class="formula-primary-actions">
+        <button id="f-run-formulas" class="btn btn-primary" onclick="runAllFormulas({userInitiated:true})">⚡ คำนวณทุกสูตร</button>
+        <a href="/static/live.html" target="_blank" rel="noopener" onclick="var d=document.getElementById('f-target-date');this.href='/static/live.html'+(d&&d.value?'?date='+encodeURIComponent(d.value):'');" style="display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;background:#061a22;border:1px solid #0e7490;color:#67e8f9;font-size:12px;font-weight:600;line-height:1;text-decoration:none;box-shadow:0 0 0 1px rgba(34,211,238,.15),0 0 12px rgba(34,211,238,.18);white-space:nowrap;vertical-align:middle;margin-right:8px;"><span aria-hidden="true" style="width:7px;height:7px;border-radius:50%;background:#22d3ee;box-shadow:0 0 8px #22d3ee;display:inline-block;flex:0 0 auto;"></span>DeepSeek Live</a><button id="f-save-snapshot" class="btn btn-secondary" onclick="formulaSaveSnapshot()" title="คำนวณผลก่อนจึงจะบันทึกได้" disabled>บันทึก Snapshot</button>
+        <span id="formula-snapshot-help" class="formula-snapshot-help" role="status" aria-live="polite">คำนวณสูตรก่อนจึงจะบันทึก Snapshot ได้</span>
+        <label class="formula-auto-run">
+          <input type="checkbox" id="f-auto-run" checked> คำนวณซ้ำอัตโนมัติเมื่อเปลี่ยนงวด
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <details id="formula-snapshot-panel" class="card snapshot-details">
+    <summary><strong>Snapshot หน้าสูตรคำนวณ</strong><span id="formula-snapshot-count" class="snapshot-count">0 รายการ</span></summary>
+    <div id="formula-snapshot-list" class="dc-row"></div>
+  </details>
+  <div id="formula-final" class="formula-final"></div>
+  <div id="formula-summary" class="formula-summary-bar"></div>
+  <div id="formula-insights" class="formula-insights"></div>
+  <div id="formula-tools" class="formula-tools">
+    <div class="formula-tool-controls">
+      <div class="ctrl-group"><label class="ctrl-label" for="formula-search">ค้นหาชื่อสูตร / เลข</label><input id="formula-search" type="search" placeholder="ค้นหาชื่อสูตร / เลข" oninput="filterFormulaCards()"></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="formula-target-filter">ประเภทผลลัพธ์</label><select id="formula-target-filter" onchange="filterFormulaCards()">
+        <option value="">ทุกประเภทผลลัพธ์</option>
+        <option value="digit">เลขวิ่ง / หลักหน่วย</option>
+        <option value="bottom">2 ตัว / mixed</option>
+        <option value="3-digit">3 ตัว</option>
+        <option value="front 3">หน้า 3</option>
+        <option value="back 3">ท้าย 3</option>
+        <option value="prize1">รางวัลที่ 1 / ท้ายรางวัล</option>
+      </select></div>
+      <button class="btn btn-secondary" style="padding:7px 11px" onclick="resetFormulaFilters()">ล้างตัวกรอง</button>
+    </div>
+    <div id="formula-filter-count" class="formula-filter-count"></div>
+  </div>
+
+  <!-- ผลรางวัลที่สร้างจากสูตร (เลียนแบบใบหวยจริง) -->
+
+  <!-- Sub-tabs -->
+  <div class="ftab-nav" role="group" aria-label="หมวดสูตร" style="margin-bottom:16px">
+    <button type="button" id="ftab-btn-ALL" class="ftab-btn" aria-pressed="false" aria-controls="formula-results-ALL" data-color="green" data-ftab="ALL" onclick="switchFormulaTab('ALL')">สูตรคำนวณรวม</button>
+    <select id="ftab-group-select" aria-label="เลือกกลุ่มสูตร" aria-controls="formula-results-A" onchange="if(this.value)switchFormulaTab(this.value)" style="min-width:190px">
+      <option value="" disabled>กลุ่มสูตร…</option>
+      <option value="A" selected>A · สูตรพื้นบ้าน</option>
+      <option value="B">B · ล็อตเตอรี่พลัส</option>
+      <option value="C">C · พิชิตโชค</option>
+      <option value="D">D · สูตร Arithmetic</option>
+      <option value="F">F · สูตร Rolling Stats</option>
+      <option value="G">G · แม่นขั้นเทพ</option>
+      <option value="H">H · มิสเตอร์ซี</option>
+      <option value="E">E · สายมู/ความเชื่อ</option>
+      <option value="LLMGOD">LLM GOD · V10 (ทดลอง)</option>
+    </select>
+    <button type="button" id="ftab-btn-BT" class="ftab-btn" aria-pressed="false" aria-controls="formula-results-BT" data-color="orange" data-ftab="BT" onclick="switchFormulaTab('BT')">Backtest</button>
+  </div>
+
+  <!-- Tab descriptions -->
+  <div id="ftab-desc-A" class="ftab-info" data-color="gold">สูตรบวกเลข · คี่คู่ · คูณหลัก · วันออก · อมตะ — สูตรพื้นบ้านจาก Facebook</div>
+  <div id="ftab-desc-B" class="ftab-info hidden" data-color="blue">สูตรวัน+เดือน+ปี+หน่วยล่าง · สูตรวันเกิด+ราศี — จากเพจ Lottery Plus</div>
+  <div id="ftab-desc-C" class="ftab-info hidden" data-color="purple">สูตรผันผวนเป็นตัวเงิน · 2530 ปีทอง · หงส์ฟ้าถล่มปฐพี — จากหนังสือ "สูตรลับคำนวณเลขพิชิตโชค" คุณยายสวัสดิ์</div>
+  <div id="ftab-desc-ALL" class="ftab-info hidden" data-color="green">รวมชุดเลขจากกลุ่ม A–H</div>
+  <div id="ftab-desc-D" class="ftab-info hidden" data-color="cyan">สูตร Claude สร้างเอง อ้างอิงงวดก่อน — แยกตามประเภทรางวัล: ท้าย2, หน้า3, ท้าย3, รางวัลที่1</div>
+  <div id="ftab-desc-F" class="ftab-info hidden" data-color="lime">สูตร Codex ใช้ rolling history ก่อนงวดทำนายเท่านั้น — จำนวนเลขเท่ากับเจ้าพ่อ Claude เพื่อเทียบ backtest แบบแฟร์</div>
+  <div id="ftab-desc-G" class="ftab-info hidden" data-color="red">แม่นขั้นเทพ — สูตรร้อยมาลัย 3 ตัวบน 3 แบบ และเลขท้าย 2 ตัวล่างแบบเด่น 3 ชุดตรง</div>
+  <div id="ftab-desc-H" class="ftab-info hidden" data-color="amber">มิสเตอร์ซี — สูตรจากคลิป YouTube สำหรับ 3 ตัวบนตรง มีสูตรชุดเดียว 2 แบบ และชุดจับคู่จากสองสูตรสูงสุด 8 ชุด</div>
+  <div id="ftab-desc-E" class="ftab-info hidden" data-color="pink">
+    เลขตามความเชื่อ/สายมู ของงวดนั้น — เลขวันที่หวยออก · เลขกำลังวัน(โหราศาสตร์ไทย) · เลขมงคล พ.ศ. · เลขเด็ดยอดนิยม
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn btn-lucky-news" onclick="searchLuckyNews('เลขเด็ด')">🔎 ค้นข่าวเลขเด็ดงวดนี้</button>
+      <button class="btn" style="padding:5px 12px;font-size:.75rem;background:var(--surface2);color:var(--text2);border:1px solid var(--border2);border-radius:6px;cursor:pointer" onclick="searchLuckyNews('เลขดัง พระ เจ้าแม่')">🛕 ค้นเลขดัง/เลขพระ</button>
+    </div>
+  </div>
+  <div id="ftab-desc-BT" class="ftab-info hidden" data-color="orange">ทดสอบความแม่นของแต่ละสูตรย้อนหลัง — ใช้ผลงวดจริงจาก DB เปรียบเทียบ</div>
+  <!-- Results per tab -->
+  <div id="formula-results-A" class="formula-results-panel active" role="group" aria-label="ผลสูตรกลุ่ม A"></div>
+  <div id="formula-results-B" class="formula-results-panel" role="group" aria-label="ผลสูตรกลุ่ม B"></div>
+  <div id="formula-results-C" class="formula-results-panel" role="group" aria-label="ผลสูตรกลุ่ม C"></div>
+  <div id="formula-results-ALL" class="formula-results-panel" role="group" aria-label="ผลสูตรคำนวณรวม"></div>
+  <div id="formula-results-D" class="formula-results-panel" role="group" aria-label="ผลสูตรกลุ่ม D"></div>
+  <div id="formula-results-F" class="formula-results-panel" role="group" aria-label="ผลสูตรกลุ่ม F"></div>
+  <div id="formula-results-G" class="formula-results-panel" role="group" aria-label="ผลสูตรกลุ่ม G"></div>
+  <div id="formula-results-H" class="formula-results-panel" role="group" aria-label="ผลสูตรกลุ่ม H"></div>
+  <div id="formula-results-E" class="formula-results-panel" role="group" aria-label="ผลสูตรกลุ่ม E"></div>
+  <div id="formula-results-LLMGOD" class="formula-results-panel" role="group" aria-label="ผลสูตร LLM GOD · V10"></div>
+  <div id="formula-results-BT" class="formula-results-panel" role="group" aria-label="ผล Backtest">
+    <section class="card astra-prospective-panel" aria-labelledby="formula-astra-prospective-title">
+      <header class="bt-report-header"><h2 id="formula-astra-prospective-title">ทะเบียนรางวัลที่ 1</h2><p>ผลย้อนหลังของคำทำนายรางวัลที่ 1 · ตรงรางวัลที่ 1 ครบ 6 หลัก · 5 เลขไม่ซ้ำต่อวิธี · ใช้คำทำนายที่ลงทะเบียนก่อนงวดเท่านั้น</p><p>ทะเบียนนี้ใช้แสดงผลย้อนหลังเพื่อการตรวจสอบ · ไม่ใช่การคาดการณ์หรือการรับประกันผล</p><p>รายการที่แสดงเป็นบันทึกย้อนหลังที่มีอยู่แล้ว · ไม่มีการเพิ่มหรือเลื่อนสถานะอัตโนมัติ</p></header>
+      <div class="dc-row"><button type="button" class="btn btn-secondary" onclick="FirstPrizeFeature.board('formula-astra-prospective-board')">อ่านทะเบียน / อัปเดตผล</button><button type="button" class="btn btn-secondary" onclick="FirstPrizeFeature.openRegistration()">เปิดหน้าลงทะเบียนคำทำนาย</button></div>
+      <p id="formula-astra-prospective-status" role="status" aria-live="polite">ยังไม่ได้อ่านทะเบียน</p>
+      <div id="formula-astra-prospective-board" data-scope="server-experiments" data-status-id="formula-astra-prospective-status"></div>
+    </section>
+    <h2 class="bt-mode-heading">ย้อนหลัง · สูตรที่รองรับ</h2>
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap">
+      <div class="ctrl-group"><label class="ctrl-label" for="bt-formula-n">จำนวนงวดย้อนหลัง</label><select id="bt-formula-n"><option value="20">20 งวด</option><option value="50" selected>50 งวด</option><option value="100">100 งวด</option><option value="200">200 งวด</option></select></div>
+      <button class="btn btn-primary" onclick="runFormulaBacktest()">▶ รัน Backtest</button>
+    </div>
+    <section id="formula-bt-loading" class="formula-bt-progress" aria-label="ความคืบหน้า Backtest" aria-busy="false" style="display:none">
+      <div class="formula-bt-progress-head">
+        <div class="formula-bt-progress-copy">
+          <p id="formula-bt-status" class="formula-bt-progress-title" role="status" aria-live="polite" aria-atomic="true"></p>
+          <p id="formula-bt-progress-detail" class="formula-bt-progress-detail"></p>
+        </div>
+        <span id="formula-bt-elapsed" class="formula-bt-elapsed" aria-label="เวลาที่ใช้" aria-live="off">0:00</span>
+      </div>
+      <ol id="formula-bt-progress-steps" class="formula-bt-steps" aria-label="ขั้นตอน Backtest">
+        <li id="formula-bt-step-history" data-state="pending"><span>ข้อมูลย้อนหลัง</span><span id="formula-bt-step-history-state" class="formula-bt-step-state">รอ</span></li>
+        <li id="formula-bt-step-assemble" data-state="pending"><span>สรุปผล</span><span id="formula-bt-step-assemble-state" class="formula-bt-step-state">รอ</span></li>
+      </ol>
+      <button id="formula-bt-retry" type="button" class="btn btn-secondary formula-bt-retry" onclick="runFormulaBacktest()" style="display:none">ลอง Backtest อีกครั้ง</button>
+    </section>
+    <div id="formula-bt-table"></div>
+  </div>
+
+  <div id="formula-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="formula-empty" style="text-align:center;padding:40px;color:var(--text3)">กำลังเตรียมข้อมูลสูตรจากประวัติงวดก่อน...</div>
+  </div><!-- /pred-main-tab-formula -->
+
+  <!-- Tab panel: สรุปงวดนี้ -->
+  <div id="pred-main-tab-decision" class="pred-main-tab-panel" style="display:none" hidden>
+  <div class="card predict-toolbar" style="margin-top:14px">
+    <div class="predict-controls">
+      <div class="ctrl-group tab-local-date"><label class="ctrl-label" for="dc-date">งวดเป้าหมาย</label><select id="dc-date" onchange="loadDecisionCenter()"></select></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="dc-mode">โหมดคัดเลข</label><select id="dc-mode" onchange="loadDecisionCenter()"><option value="strict">ปลอดภัย</option><option value="balanced" selected>สมดุล</option><option value="coverage">ลุ้นสูง</option></select></div>
+    </div>
+    <div class="predict-actions">
+    </div>
+  </div>
+  <p class="dc-autosave-notice" role="note">บันทึกอัตโนมัติในเบราว์เซอร์: เก็บ Snapshot แรกของแต่ละงวด การคำนวณซ้ำจะไม่เขียนทับ</p>
+  <div id="decision-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="dc-root" class="dc-loading">กำลังรวมสัญญาณงวดนี้...</div>
+  </div><!-- /pred-main-tab-decision -->
+
+  <!-- Tab panel: (OLD VER) -->
+  <div id="pred-main-tab-oldver" class="pred-main-tab-panel" style="display:none" hidden>
+  <div class="card predict-toolbar" style="margin-top:14px">
+    <div class="predict-controls">
+      <div class="ctrl-group tab-local-date"><label class="ctrl-label" for="dc-date-old">งวดเป้าหมาย</label><select id="dc-date-old" onchange="loadDecisionCenterOld()"></select></div>
+      <div class="ctrl-group"><label class="ctrl-label" for="dc-mode-old">โหมดคัดเลข</label><select id="dc-mode-old" onchange="loadDecisionCenterOld()"><option value="strict">ปลอดภัย</option><option value="balanced" selected>สมดุล</option><option value="coverage">ลุ้นสูง</option></select></div>
+    </div>
+    <div class="predict-actions">
+    </div>
+  </div>
+  <p class="dc-autosave-notice" role="note">บันทึกอัตโนมัติในเบราว์เซอร์: เปิดหน้านี้หรือคำนวณซ้ำแล้วแทน Snapshot เดิมของงวดเดียวกัน</p>
+  <div id="oldver-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="dc-root-old" class="dc-loading">กำลังรวมสัญญาณงวดนี้...</div>
+  </div><!-- /pred-main-tab-oldver -->
+</div><!-- /page-predict -->
+
+<!-- HISTORY -->
+<div class="page" id="page-history">
+  <h1 class="page-title">ผลย้อนหลัง</h1>
+  <div class="page-sub">ค้นหาและดูผลหวยย้อนหลัง</div>
+  <div class="ctrl-row">
+    <div class="ctrl-group"><label class="ctrl-label" for="hist-n">จำนวนงวด</label><select id="hist-n" onchange="loadHistory()"><option value="30">30</option><option value="50" selected>50</option><option value="100">100</option><option value="200">200</option></select></div>
+    <div class="ctrl-group"><label class="ctrl-label" for="hist-search">กรองเลข</label><input type="text" id="hist-search" placeholder="000..." oninput="filterHistory()" style="width:160px"></div>
+  </div>
+  <div id="hist-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="card">
+        <h2 class="sr-only">ตารางผลรางวัลย้อนหลัง</h2>
+        <div class="tbl-wrap" tabindex="0" role="region" aria-label="ผลรางวัลย้อนหลัง เลื่อนแนวนอนเพื่อดูคอลัมน์เพิ่มเติม" style="max-height:640px;overflow-y:auto">
+      <table><caption class="sr-only">ผลสลากย้อนหลัง</caption><thead><tr><th>วันที่</th><th>รางวัลที่ 1</th><th>3 บน</th><th>2 บน</th><th>3 หน้า 1</th><th>3 หน้า 2</th><th>3 ล่าง 1</th><th>3 ล่าง 2</th><th>2 ล่าง</th></tr></thead><tbody id="hist-tbody"></tbody></table>
+    </div>
+  </div>
+</div>
+
+<!-- BACKTEST -->
+<div class="page" id="page-backtest">
+  <h1 class="page-title">Backtest รางวัลที่ 1</h1>
+  <div class="page-sub">ผลย้อนหลังและการสะสมหลักฐานจากคำทำนายก่อนงวด</div>
+  <section class="card astra-prospective-panel" aria-labelledby="page-astra-prospective-title">
+      <header class="bt-report-header"><h2 id="page-astra-prospective-title">ทะเบียนรางวัลที่ 1</h2><p>ผลย้อนหลังของคำทำนายรางวัลที่ 1 · ตรงรางวัลที่ 1 ครบ 6 หลัก · 5 เลขไม่ซ้ำต่อวิธี · ใช้คำทำนายที่ลงทะเบียนก่อนงวดเท่านั้น</p><p>ทะเบียนนี้ใช้แสดงผลย้อนหลังเพื่อการตรวจสอบ · ไม่ใช่การคาดการณ์หรือการรับประกันผล</p><p>รายการที่แสดงเป็นบันทึกย้อนหลังที่มีอยู่แล้ว · ไม่มีการเพิ่มหรือเลื่อนสถานะอัตโนมัติ</p></header>
+      <div class="dc-row"><button type="button" class="btn btn-secondary" onclick="FirstPrizeFeature.board('page-astra-prospective-board')">อ่านทะเบียน / อัปเดตผล</button><button type="button" class="btn btn-secondary" onclick="FirstPrizeFeature.openRegistration()">เปิดหน้าลงทะเบียนคำทำนาย</button></div>
+      <p id="page-astra-prospective-status" role="status" aria-live="polite">ยังไม่ได้อ่านทะเบียน</p>
+      <div id="page-astra-prospective-board" data-scope="server-experiments" data-status-id="page-astra-prospective-status"></div>
+    </section>
+  <h2 class="bt-mode-heading">ย้อนหลัง · Ultimate</h2>
+  <div class="ctrl-row">
+    <div class="ctrl-group"><div class="ctrl-label">Algorithm</div><span style="font-size:.85rem;font-weight:600;color:var(--accent)">Ultimate</span></div>
+    <div class="ctrl-group"><label class="ctrl-label" for="bt-preset">Prize1 Preset</label><select id="bt-preset"><option value="optimized" selected>Prize1 optimized</option><option value="balanced">Balanced</option><option value="coverage">Coverage</option></select></div>
+    <div class="ctrl-group"><label class="ctrl-label" for="bt-n">งวดทดสอบ</label><input type="number" id="bt-n" value="80" min="10" max="200" style="width:80px"></div>
+    <div class="ctrl-group"><label class="ctrl-label" for="bt-topn">Top N</label><input type="number" id="bt-topn" value="50" min="5" max="50" style="width:70px"></div>
+    <div class="ctrl-group"><label class="ctrl-label" for="bt-beam">Beam</label><input type="number" id="bt-beam" value="500" min="50" max="1000" style="width:80px"></div>
+    <div class="ctrl-group"><label class="ctrl-label" for="bt-kback">Back3 Pool</label><input type="number" id="bt-kback" value="100" min="10" max="200" style="width:80px"></div>
+    <button class="btn btn-primary" onclick="loadBacktest()">▶ Run Backtest</button>
+  </div>
+  <div id="backtest-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="bt-loading" style="display:none;text-align:center;padding:40px;color:var(--text3)">กำลังรัน... (30–120 วินาที)</div>
+  <div id="bt-results" style="display:none">
+    <div class="grid-4" id="bt-metrics"></div>
+    <div class="card" style="margin-top:0"><h2 class="card-title">Lift Chart</h2><div style="height:200px"><canvas id="bt-lift-chart" role="img" aria-label="กราฟ Lift Chart ผลการ Backtest"></canvas></div></div>
+  </div>
+</div>
+
+
+<!-- MIX — ไม่รู้ซื้ออะไรดี -->
+<div class="page" id="page-mix">
+  <h1 class="page-title">🤷 ไม่รู้ซื้ออะไรดี</h1>
+  <div class="page-sub">Mix · รวมเสียงรายหลักจากกลุ่มสูตร A–J · หนึ่งกลุ่มหนึ่งเสียง · ไม่รวมผลจากหน้าทำนาย · ติดตามผลเทียบ Pool รางวัลที่ 1–5</div>
+  <div class="mix-record-notice" id="mix-record-notice" role="note" aria-label="การบันทึกผล Mix">
+    <span class="mix-record-notice-icon" aria-hidden="true">↻</span>
+    <p><strong>ผลชุดแรกของแต่ละงวดจะถูกบันทึกอัตโนมัติ</strong><span>เมื่อเปิดหน้านี้หรือเปลี่ยนงวด ระบบจะผสมเลขและบันทึกเข้า Track Record หากงวดนั้นยังไม่มีรายการ · ถ้ามีแล้ว การเปิดซ้ำหรือผสมใหม่จะไม่เขียนทับชุดแรก · หากบันทึกไม่สำเร็จ ระบบจะแจ้งสถานะ</span></p>
+  </div>
+  <div class="ctrl-row">
+    <div class="ctrl-group"><label class="ctrl-label" for="mix-date">งวดเป้าหมาย</label><select id="mix-date" onchange="loadMixPage()"></select></div>
+    <button class="btn btn-primary" onclick="loadMixPage()">↻ ผสมเลขใหม่</button>
+  </div>
+  <div id="mix-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="mix-root" class="dc-loading">กำลังผสมเลขจากทุกสูตร...</div>
+</div>
+
+<div class="page" id="page-buyplan">
+  <h1 class="page-title">🧾 จัดชุดซื้อ</h1>
+  <div class="page-sub">วางแผนจำลองตามงบและรูปแบบเดิมพัน · ปรับจำนวนต่อเลขได้เอง · แสดง EV คู่ตามเรตที่ตั้งไว้</div>
+  <div class="ctrl-row">
+    <div class="ctrl-group"><label class="ctrl-label" for="bp-date">งวดเป้าหมาย</label><select id="bp-date" onchange="loadBuyPlan()"></select></div>
+    <button type="button" class="btn" id="bp-config-toggle" aria-expanded="false" aria-controls="bp-config-panel" onclick="bpToggleConfig()">⚙ ตั้งค่าเรต</button>
+  </div>
+
+  <div class="bp-mode-toggle" role="group" aria-label="โหมดการซื้อ">
+    <button type="button" class="bp-mode-btn active" data-mode="perNumber" aria-pressed="true" onclick="bpSetMode('perNumber')">แทงรายเลข</button>
+    <button type="button" class="bp-mode-btn" data-mode="ticket" aria-pressed="false" onclick="bpSetMode('ticket')">ลอตเตอรี่ใบ</button>
+  </div>
+
+  <div id="bp-config-panel" class="bp-config-panel" role="group" aria-labelledby="bp-config-title" hidden>
+    <h2 id="bp-config-title" class="bp-config-title">ตั้งค่าเรตจ่าย (ของเจ้ามือคุณ) — เก็บไว้ในเครื่อง</h2>
+    <div id="bp-config-status" class="bp-config-status" hidden></div>
+    <div class="bp-config-grid">
+      <label>2 ตัว จ่าย ×<input id="bp-cfg-pay2" type="number" min="1" step="1"></label>
+      <label>3 ตัวตรง จ่าย ×<input id="bp-cfg-pay3" type="number" min="1" step="1"></label>
+      <label>ขั้นต่ำต่อเลข (฿)<input id="bp-cfg-min" type="number" min="1" step="1"></label>
+      <label>ปัดเงินเป็นหน่วย (฿)<input id="bp-cfg-round" type="number" min="1" step="1"></label>
+      <label>ราคาลอตเตอรี่ใบละ (฿)<input id="bp-cfg-ticket" type="number" min="1" step="1"></label>
+    </div>
+    <button class="btn btn-primary" onclick="bpSaveConfig()">บันทึกเรต</button>
+  </div>
+
+  <div class="bp-controls">
+    <div class="bp-control-block">
+      <label class="bp-control-label" for="bp-budget-input">งบทั้งหมด</label>
+      <div class="bp-budget-row">
+        <button type="button" class="bp-budget-quick" data-amt="200" aria-pressed="false" onclick="bpSetBudget(200)">200</button>
+        <button type="button" class="bp-budget-quick active" data-amt="500" aria-pressed="true" onclick="bpSetBudget(500)">500</button>
+        <button type="button" class="bp-budget-quick" data-amt="1000" aria-pressed="false" onclick="bpSetBudget(1000)">1,000</button>
+        <input id="bp-budget-input" class="bp-budget-input" type="number" min="0" step="10" placeholder="พิมพ์งบเอง" onchange="bpSetBudgetFromInput(this)"> ฿
+      </div>
+    </div>
+    <div class="bp-control-block" role="group" aria-labelledby="bp-risk-label">
+      <div id="bp-risk-label" class="bp-control-label">ความเสี่ยง (สัดส่วนเงิน 2 ตัว / 3 ตัว)</div>
+      <div class="bp-risk-row">
+        <button type="button" class="bp-risk-btn" data-risk="safe" aria-pressed="false" onclick="bpSetRisk('safe')">เซฟ · 80/20</button>
+        <button type="button" class="bp-risk-btn active" data-risk="mid" aria-pressed="true" onclick="bpSetRisk('mid')">กลาง · 50/50</button>
+        <button type="button" class="bp-risk-btn" data-risk="bold" aria-pressed="false" onclick="bpSetRisk('bold')">ใจถึง · 20/80</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="bp-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="bp-plan-root" class="dc-loading">กำลังจัดชุดซื้อ...</div>
+</div>
+
+</main>
+
+<div id="toast-container" role="status" aria-live="polite" aria-atomic="false"></div>
+<div id="api-spinner" role="status" aria-live="polite" aria-label="กำลังโหลดข้อมูล" aria-hidden="true"><div class="spinner-dot"></div><div class="spinner-dot"></div><div class="spinner-dot"></div><span>กำลังโหลด</span></div>
+
+<script defer src="/static/formula-engine.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/formula-calculators.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/formula-evaluation.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/shared/server-data.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/shared/ui-state.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/shared/queries.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/shared/api-client.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/shared/charts.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/shared/reports.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/report-core.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/app.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/app-shell.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/modules/decision-center/index.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/decision-center.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/decision-legacy.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/dashboard-ui.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/prediction-ui.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/mix-support.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/buyplan-ui.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/mix-ui.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/history-ui.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/first-prize-ui.js?v=retire-formulas-20261223"></script>
+<script defer src="/static/app-boot.js?v=retire-formulas-20261223"></script>
+
+</body>
+</html>

@@ -1,0 +1,275 @@
+{
+  "groups": {
+    "bias001": {
+      "flags": 0,
+      "mean_gain": -0.014336630839542626,
+      "mean_shuffled_gain": -0.007605476110289903,
+      "models": {
+        "bnn": {
+          "calibration_gap": 0.10614044323994576,
+          "log_loss": 2.317420661273698
+        },
+        "copy_baseline": {
+          "calibration_gap": 0.14250330225330218,
+          "log_loss": 2.359638945286055
+        },
+        "ensemble": {
+          "calibration_gap": 0.10523907498212975,
+          "log_loss": 2.304974531467304
+        },
+        "freq_baseline": {
+          "calibration_gap": 0.11909598217142976,
+          "log_loss": 2.446461556944122
+        },
+        "gru": {
+          "calibration_gap": 0.10029231604170825,
+          "log_loss": 2.3236298206552037
+        },
+        "lstm": {
+          "calibration_gap": 0.10230926273642711,
+          "log_loss": 2.3235433231890346
+        },
+        "symbolic": {
+          "calibration_gap": 0.10796360645261735,
+          "log_loss": 2.3332600012614333
+        },
+        "transformer": {
+          "calibration_gap": 0.11805416658853997,
+          "log_loss": 2.326442124681701
+        },
+        "v6_ensemble": {
+          "calibration_gap": 0.10547814996425955,
+          "log_loss": 2.30872317478497
+        }
+      },
+      "n": 120,
+      "shuffled_flags": 0
+    },
+    "bias005": {
+      "flags": 0,
+      "mean_gain": -0.01126287459942237,
+      "mean_shuffled_gain": 0.0005552293755741855,
+      "models": {
+        "bnn": {
+          "calibration_gap": 0.11120595364789397,
+          "log_loss": 2.3255300861138126
+        },
+        "copy_baseline": {
+          "calibration_gap": 0.14697630147630145,
+          "log_loss": 2.358671558913506
+        },
+        "ensemble": {
+          "calibration_gap": 0.10559293326961468,
+          "log_loss": 2.3044622387606153
+        },
+        "freq_baseline": {
+          "calibration_gap": 0.11916379294895924,
+          "log_loss": 2.4421541563837486
+        },
+        "gru": {
+          "calibration_gap": 0.11002593886382576,
+          "log_loss": 2.326027286989858
+        },
+        "lstm": {
+          "calibration_gap": 0.11291447517820462,
+          "log_loss": 2.32451216917212
+        },
+        "symbolic": {
+          "calibration_gap": 0.11193319773691741,
+          "log_loss": 2.326899934823817
+        },
+        "transformer": {
+          "calibration_gap": 0.10924466809482075,
+          "log_loss": 2.326132993202954
+        },
+        "v6_ensemble": {
+          "calibration_gap": 0.1059080887614516,
+          "log_loss": 2.3079215838883638
+        }
+      },
+      "n": 120,
+      "shuffled_flags": 0
+    },
+    "bias01": {
+      "flags": 0,
+      "mean_gain": -0.015373449270192812,
+      "mean_shuffled_gain": -0.011749971581474745,
+      "models": {
+        "bnn": {
+          "calibration_gap": 0.11015602268959226,
+          "log_loss": 2.3276514774689674
+        },
+        "copy_baseline": {
+          "calibration_gap": 0.1650075757575758,
+          "log_loss": 2.3707925737742603
+        },
+        "ensemble": {
+          "calibration_gap": 0.11116206196974772,
+          "log_loss": 2.305147334539078
+        },
+        "freq_baseline": {
+          "calibration_gap": 0.144011530712298,
+          "log_loss": 2.4550042896986954
+        },
+        "gru": {
+          "calibration_gap": 0.1141054532154301,
+          "log_loss": 2.3188307765251297
+        },
+        "lstm": {
+          "calibration_gap": 0.11281802980905811,
+          "log_loss": 2.3177263805116697
+        },
+        "symbolic": {
+          "calibration_gap": 0.11663166342577534,
+          "log_loss": 2.326289848310873
+        },
+        "transformer": {
+          "calibration_gap": 0.11071576502714132,
+          "log_loss": 2.3221139207725856
+        },
+        "v6_ensemble": {
+          "calibration_gap": 0.11287967949505084,
+          "log_loss": 2.3091506106677286
+        }
+      },
+      "n": 120,
+      "shuffled_flags": 0
+    },
+    "serial": {
+      "flags": 120,
+      "mean_gain": 4.279477241710266,
+      "mean_shuffled_gain": 0.7429435275601258,
+      "models": {
+        "bnn": {
+          "calibration_gap": 0.4324922389809071,
+          "log_loss": 2.0141180787661144
+        },
+        "copy_baseline": {
+          "calibration_gap": 0.15507750582750585,
+          "log_loss": 1.328826881825223
+        },
+        "ensemble": {
+          "calibration_gap": 0.3610692973947323,
+          "log_loss": 1.5893388860423354
+        },
+        "freq_baseline": {
+          "calibration_gap": 0.16650093187816978,
+          "log_loss": 2.1915311428821806
+        },
+        "gru": {
+          "calibration_gap": 0.45048702330172824,
+          "log_loss": 2.006237876319395
+        },
+        "lstm": {
+          "calibration_gap": 0.4446394331618891,
+          "log_loss": 2.0172367131312865
+        },
+        "symbolic": {
+          "calibration_gap": 0.2083696731195097,
+          "log_loss": 1.8713124280938116
+        },
+        "transformer": {
+          "calibration_gap": 0.4625497991165367,
+          "log_loss": 1.9468133709616429
+        },
+        "v6_ensemble": {
+          "calibration_gap": 0.37733471961879694,
+          "log_loss": 1.6425778239918396
+        }
+      },
+      "n": 120,
+      "shuffled_flags": 108
+    },
+    "shift": {
+      "flags": 63,
+      "mean_gain": 0.5753445185651639,
+      "mean_shuffled_gain": 0.26893891082955285,
+      "models": {
+        "bnn": {
+          "calibration_gap": 0.14969800898567698,
+          "log_loss": 2.236641376111189
+        },
+        "copy_baseline": {
+          "calibration_gap": 0.14769269619269618,
+          "log_loss": 2.2608347818158503
+        },
+        "ensemble": {
+          "calibration_gap": 0.21817704835126095,
+          "log_loss": 2.2066943398998506
+        },
+        "freq_baseline": {
+          "calibration_gap": 0.17947093512950285,
+          "log_loss": 2.152515510322312
+        },
+        "gru": {
+          "calibration_gap": 0.15099449337943288,
+          "log_loss": 2.244227001778251
+        },
+        "lstm": {
+          "calibration_gap": 0.14701397056572513,
+          "log_loss": 2.246841326277191
+        },
+        "symbolic": {
+          "calibration_gap": 0.17818534984383025,
+          "log_loss": 2.1569905793458237
+        },
+        "transformer": {
+          "calibration_gap": 0.15638054719351452,
+          "log_loss": 2.21864377522354
+        },
+        "v6_ensemble": {
+          "calibration_gap": 0.20911973147723914,
+          "log_loss": 2.1811597502377955
+        }
+      },
+      "n": 120,
+      "shuffled_flags": 15
+    },
+    "uniform": {
+      "flags": 0,
+      "mean_gain": -0.01650277516064504,
+      "mean_shuffled_gain": -0.015563936836253733,
+      "models": {
+        "bnn": {
+          "calibration_gap": 0.11284202784105794,
+          "log_loss": 2.329932143972179
+        },
+        "copy_baseline": {
+          "calibration_gap": 0.15936921134421134,
+          "log_loss": 2.361182374207764
+        },
+        "ensemble": {
+          "calibration_gap": 0.10823472918416908,
+          "log_loss": 2.3053355555208213
+        },
+        "freq_baseline": {
+          "calibration_gap": 0.12697291281050874,
+          "log_loss": 2.4778031564273304
+        },
+        "gru": {
+          "calibration_gap": 0.11477421199968034,
+          "log_loss": 2.31982842816167
+        },
+        "lstm": {
+          "calibration_gap": 0.1102948845661082,
+          "log_loss": 2.319499339803801
+        },
+        "symbolic": {
+          "calibration_gap": 0.10967927843653182,
+          "log_loss": 2.3408590281327424
+        },
+        "transformer": {
+          "calibration_gap": 0.11002837132045959,
+          "log_loss": 2.318612826559514
+        },
+        "v6_ensemble": {
+          "calibration_gap": 0.10924723614611599,
+          "log_loss": 2.3096873915569676
+        }
+      },
+      "n": 120,
+      "shuffled_flags": 0
+    }
+  },
+  "worlds": 720
+}

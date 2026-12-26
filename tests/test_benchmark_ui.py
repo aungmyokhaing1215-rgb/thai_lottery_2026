@@ -54,9 +54,13 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertEqual(window.tabs.count(), 2)
         self.assertEqual(window.tabs.tabText(0), "Import && Data")
         self.assertEqual(window.tabs.tabText(1), "Walk-Forward Benchmark")
-        self.assertEqual(window.benchmark_tab.views.count(), 8)
+        self.assertEqual(window.benchmark_tab.views.count(), 9)
         self.assertEqual(window.benchmark_tab.views.tabText(4), "Coverage && Gaps")
         self.assertEqual(window.benchmark_tab.views.tabText(7), "Analyst (Ollama)")
+        self.assertEqual(
+            window.benchmark_tab.views.tabText(8),
+            "Watchlist Diagnostics",
+        )
         self.assertEqual(window.table.columnCount(), 4)
         window.close()
 
@@ -577,8 +581,8 @@ class BenchmarkUiTests(unittest.TestCase):
             tab.drift_table.item(0, 10).foreground().color().name(),
             "#fbbf24",
         )
-        self.assertEqual(tab.drift_table.columnCount(), 20)
-        for column in range(11, 20):
+        self.assertEqual(tab.drift_table.columnCount(), 23)
+        for column in range(11, 23):
             self.assertNotEqual(tab.drift_table.item(0, column).text(), "")
         self.assertIn("1 chronological period", tab.drift_status_label.text())
         self.assertEqual(
@@ -936,8 +940,9 @@ class BenchmarkUiTests(unittest.TestCase):
         )
         tab.display_report(report, format_report(report), (10, 10))
 
-        self.assertEqual(tab.views.count(), 8)
+        self.assertEqual(tab.views.count(), 9)
         self.assertEqual(tab.views.tabText(7), "Analyst (Ollama)")
+        self.assertEqual(tab.views.tabText(8), "Watchlist Diagnostics")
         self.assertTrue(tab.analyze_button.isEnabled())
         self.assertTrue(tab.analyst_output.isReadOnly())
 
@@ -985,6 +990,463 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertFalse(tab.analyze_button.isEnabled())
         self.assertEqual(tab.analyst_output.toPlainText(), "")
         self.assertIn("Run a benchmark", tab.analyst_status_label.text())
+        tab.close()
+
+    def test_watchlist_diagnostics_consensus_calibration_and_benchmarks(self):
+        tab = BenchmarkTab()
+        repository = BenchmarkRepository()
+        watchlist = build_next_draw_watchlist(
+            repository.rows,
+            rolling_window=10,
+            top_k=50,
+        )
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        tab.display_watchlist(watchlist)
+        tab.display_report(
+            report,
+            format_report(report),
+            (10, 10),
+        )
+
+        self.assertEqual(tab.views.count(), 9)
+        self.assertEqual(tab.views.tabText(8), "Watchlist Diagnostics")
+        self.assertIn("INSUFFICIENT DRAWS", tab.watchlist_diag_badge.text())
+        self.assertEqual(tab.watchlist_consensus_table.rowCount(), 10)
+        self.assertEqual(
+            tab.watchlist_consensus_table.columnCount(),
+            len(tab.CONSENSUS_COLUMNS),
+        )
+        summary = tab.watchlist_diag_summary.text()
+        self.assertIn("T=", summary)
+        self.assertIn("H=", summary)
+        self.assertIn("uniform 6.908", summary)
+        self.assertIn("Top-10 mass", summary)
+        self.assertIn("vs uniform 1.00%", summary)
+        self.assertEqual(
+            tab.watchlist_benchmark_table.rowCount(),
+            len(MODEL_NAMES) - 1,
+        )
+        benchmark_headers = [
+            tab.watchlist_benchmark_table.horizontalHeaderItem(index).text()
+            for index in range(tab.watchlist_benchmark_table.columnCount())
+        ]
+        self.assertIn("Bootstrap p@10", benchmark_headers)
+        self.assertIn("Loss sign-flip p", benchmark_headers)
+        self.assertIn("Status", benchmark_headers)
+
+        tab.watchlist_top_k.setCurrentIndex(
+            tab.watchlist_top_k.findData(25)
+        )
+        self.assertEqual(tab.watchlist_consensus_table.rowCount(), 25)
+        self.assertIn("Top-25 mass", tab.watchlist_diag_summary.text())
+        self.assertIn("vs uniform 2.50%", tab.watchlist_diag_summary.text())
+
+        neutral_results = {
+            name: replace(
+                metrics,
+                z_scores={k: 0.0 for k in metrics.z_scores},
+                p_values={k: 1.0 for k in metrics.p_values},
+            )
+            for name, metrics in report.results.items()
+        }
+        sufficient_report = replace(
+            report,
+            observations=100,
+            results=neutral_results,
+        )
+        tab.display_report(
+            sufficient_report,
+            format_report(sufficient_report),
+            (10, 10),
+        )
+        self.assertIn("INCONCLUSIVE", tab.watchlist_diag_badge.text())
+        status_col = benchmark_headers.index("Status")
+        self.assertTrue(
+            all(
+                tab.watchlist_benchmark_table.item(row, status_col).text()
+                == "INCONCLUSIVE"
+                for row in range(tab.watchlist_benchmark_table.rowCount())
+            )
+        )
+
+        tab.clear_history()
+        self.assertEqual(tab.watchlist_consensus_table.rowCount(), 0)
+        self.assertEqual(tab.watchlist_benchmark_table.rowCount(), 0)
+        self.assertIn("INCONCLUSIVE", tab.watchlist_diag_badge.text())
+        self.assertIn(
+            "Run a benchmark/watchlist",
+            tab.watchlist_diag_summary.text(),
+        )
+        tab.close()
+
+    def test_spreadsheet_alignment_sorting_copy_and_diagnostics_exports(self):
+        tab = BenchmarkTab()
+        repository = BenchmarkRepository()
+        watchlist = build_next_draw_watchlist(
+            repository.rows,
+            rolling_window=10,
+            top_k=50,
+        )
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        tab.display_watchlist(watchlist)
+        tab.display_report(
+            report,
+            format_report(report),
+            (10, 10),
+        )
+
+        consensus = tab.watchlist_consensus_table
+        benchmark = tab.watchlist_benchmark_table
+        for table, text_columns in (
+            (consensus, (8,)),
+            (benchmark, (0, 8)),
+            (tab.comparison_table, (1, 12)),
+            (tab.drift_table, (0, 1, 10)),
+            (tab.coverage_table, (0, 1, 4)),
+            (tab.run_history_table, (10,)),
+            (tab.audit_table, (0, 3, 7, 10, 11)),
+            (
+                tab.heuristic_watchlist_table,
+                (7, 8),
+            ),
+        ):
+            self.assertTrue(table.isSortingEnabled())
+            self.assertTrue(table.alternatingRowColors())
+            self.assertTrue(table.showGrid())
+            self.assertEqual(
+                table.horizontalScrollBarPolicy(),
+                Qt.ScrollBarPolicy.ScrollBarAsNeeded,
+            )
+            self.assertIsNotNone(table.textElideMode())
+            if table.rowCount() and table.columnCount():
+                for column in range(table.columnCount()):
+                    item = table.item(0, column)
+                    self.assertIsNotNone(item)
+                    self.assertTrue(item.toolTip())
+                    right = bool(
+                        item.textAlignment()
+                        & Qt.AlignmentFlag.AlignRight
+                    )
+                    left = bool(
+                        item.textAlignment()
+                        & Qt.AlignmentFlag.AlignLeft
+                    )
+                    if column in text_columns:
+                        self.assertTrue(left, (table.objectName(), column))
+                    else:
+                        self.assertTrue(right, (table.objectName(), column))
+        self.assertEqual(
+            consensus.textElideMode(),
+            Qt.TextElideMode.ElideRight,
+        )
+        self.assertEqual(consensus.horizontalHeader().minimumSectionSize(), 90)
+        header_metrics = QFontMetrics(consensus.horizontalHeader().font())
+        for column, title in enumerate(tab.CONSENSUS_COLUMNS):
+            if column != 8:
+                self.assertGreaterEqual(
+                    consensus.columnWidth(column),
+                    header_metrics.horizontalAdvance(title) + 30,
+                )
+        self.assertEqual(
+            consensus.horizontalHeader().sectionResizeMode(8),
+            consensus.horizontalHeader().ResizeMode.ResizeToContents,
+        )
+        model_text_item = consensus.item(0, 8)
+        self.assertEqual(model_text_item.text(), model_text_item.toolTip())
+        self.assertGreaterEqual(
+            consensus.columnWidth(8),
+            QFontMetrics(model_text_item.font()).horizontalAdvance(
+                model_text_item.text()
+            ),
+        )
+        self.assertIn("Heuristic #", model_text_item.text())
+
+        for table in (
+            tab.heuristic_watchlist_table,
+            tab.watchlist_consensus_table,
+            tab.watchlist_benchmark_table,
+            tab.comparison_table,
+        ):
+            self.assertIsNotNone(getattr(table, "_copy_shortcut", None))
+
+        consensus._copy_shortcut.activated.emit()
+        consensus_tsv = QApplication.clipboard().text()
+        self.assertTrue(
+            consensus_tsv.startswith("\t".join(tab.CONSENSUS_COLUMNS))
+        )
+        self.assertEqual(
+            len(consensus_tsv.splitlines()),
+            consensus.rowCount() + 1,
+        )
+        self.assertEqual(
+            len(consensus_tsv.splitlines()[1].split("\t")),
+            len(tab.CONSENSUS_COLUMNS),
+        )
+
+        benchmark.sortItems(3, Qt.SortOrder.AscendingOrder)
+        sorted_log_loss = [
+            float(benchmark.item(row, 3).text())
+            for row in range(benchmark.rowCount())
+        ]
+        self.assertEqual(sorted_log_loss, sorted(sorted_log_loss))
+        consensus.sortItems(3, Qt.SortOrder.AscendingOrder)
+        sorted_agreement = [
+            float(consensus.item(row, 3).text())
+            for row in range(consensus.rowCount())
+        ]
+        self.assertEqual(sorted_agreement, sorted(sorted_agreement))
+        tab.heuristic_watchlist_table.sortItems(1, Qt.SortOrder.DescendingOrder)
+        codes = [
+            tab.heuristic_watchlist_table.item(row, 1).text()
+            for row in range(tab.heuristic_watchlist_table.rowCount())
+        ]
+        self.assertTrue(all(len(code) == 3 for code in codes))
+        self.assertEqual(codes, sorted(codes, key=int, reverse=True))
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            consensus_path = Path(temporary_directory) / "consensus.csv"
+            benchmark_path = Path(temporary_directory) / "benchmark.csv"
+            with patch(
+                "ui.benchmark_tab.QFileDialog.getSaveFileName",
+                side_effect=[
+                    (str(consensus_path), "CSV files (*.csv)"),
+                    (str(benchmark_path), "CSV files (*.csv)"),
+                ],
+            ):
+                tab.export_consensus_csv()
+                tab.export_benchmark_csv()
+            with consensus_path.open(
+                encoding="utf-8-sig",
+                newline="",
+            ) as stream:
+                consensus_rows = list(csv.reader(stream))
+            with benchmark_path.open(
+                encoding="utf-8-sig",
+                newline="",
+            ) as stream:
+                benchmark_rows = list(csv.reader(stream))
+
+        self.assertEqual(
+            consensus_rows[0],
+            tab.CONSENSUS_COLUMNS,
+        )
+        self.assertEqual(len(consensus_rows), consensus.rowCount() + 1)
+        self.assertTrue(all(len(row[1]) == 3 for row in consensus_rows[1:]))
+        self.assertEqual(
+            benchmark_rows[0],
+            tab.WATCHLIST_BENCHMARK_COLUMNS,
+        )
+        self.assertEqual(len(benchmark_rows), benchmark.rowCount() + 1)
+        self.assertIn(
+            "Heuristic",
+            {row[0] for row in benchmark_rows[1:]},
+        )
+
+        summary_label = tab.watchlist_diag_summary
+        self.assertTrue(summary_label.wordWrap())
+        self.assertEqual(summary_label.objectName(), "diagnosticSummary")
+        self.assertGreaterEqual(summary_label.minimumHeight(), 150)
+        self.assertEqual(len(summary_label.text().splitlines()), 6)
+        self.assertIn("vs uniform", summary_label.text())
+        tab.close()
+
+    def test_watchlist_and_diagnostics_viewports_have_visible_table_heights(self):
+        window = MainWindow()
+        benchmark_tab = window.benchmark_tab
+        watchlist = build_next_draw_watchlist(
+            BenchmarkRepository().rows,
+            rolling_window=10,
+            top_k=50,
+        )
+        report = walk_forward_benchmark(
+            BenchmarkRepository().rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        benchmark_tab.display_watchlist(watchlist)
+        benchmark_tab.display_report(
+            report,
+            format_report(report),
+            (10, 10),
+        )
+        window.resize(1240, 900)
+        window.tabs.setCurrentIndex(1)
+        benchmark_tab.views.setCurrentIndex(6)
+        window.show()
+        APPLICATION.processEvents()
+
+        self.assertEqual(
+            benchmark_tab.watchlist_scroll.objectName(),
+            "watchlistScroll",
+        )
+        self.assertTrue(benchmark_tab.watchlist_scroll.widgetResizable())
+        self.assertGreaterEqual(
+            benchmark_tab.watchlist_ranker_views.minimumHeight(),
+            300,
+        )
+        for table in benchmark_tab.watchlist_tables.values():
+            self.assertGreaterEqual(table.minimumHeight(), 260)
+            self.assertEqual(
+                table.sizePolicy().verticalPolicy(),
+                QSizePolicy.Policy.Expanding,
+            )
+            visible_rows = (
+                table.viewport().height()
+                // table.verticalHeader().defaultSectionSize()
+            )
+            self.assertGreaterEqual(visible_rows, 5)
+
+        self.assertEqual(
+            benchmark_tab.watchlist_diagnostics_scroll.objectName(),
+            "diagnosticsScroll",
+        )
+        self.assertTrue(
+            benchmark_tab.watchlist_diagnostics_scroll.widgetResizable()
+        )
+        for table in (
+            benchmark_tab.watchlist_consensus_table,
+            benchmark_tab.watchlist_benchmark_table,
+        ):
+            self.assertGreaterEqual(table.minimumHeight(), 260)
+            self.assertEqual(
+                table.sizePolicy().verticalPolicy(),
+                QSizePolicy.Policy.Expanding,
+            )
+        self.assertIn(
+            'QLabel#watchlistWarning[state="nominal"]',
+            window.styleSheet(),
+        )
+        window.close()
+
+    def test_watchlist_warning_banner_syncs_with_benchmark_conclusion(self):
+        tab = BenchmarkTab()
+        repository = BenchmarkRepository()
+        watchlist = build_next_draw_watchlist(
+            repository.rows,
+            rolling_window=10,
+            top_k=50,
+        )
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        neutral_results = {
+            name: replace(
+                metrics,
+                z_scores={k: 0.0 for k in metrics.z_scores},
+                p_values={k: 1.0 for k in metrics.p_values},
+            )
+            for name, metrics in report.results.items()
+        }
+        tab.display_watchlist(watchlist)
+        self.assertIn("INCONCLUSIVE", tab.watchlist_warning.text())
+        self.assertEqual(
+            tab.watchlist_warning.property("state"),
+            "inconclusive",
+        )
+
+        insufficient = replace(report, results=neutral_results)
+        tab.display_report(
+            insufficient,
+            format_report(insufficient),
+            (10, 10),
+        )
+        self.assertEqual(
+            tab.conclusion_kpi.value_label.text(),
+            "INSUFFICIENT DRAWS",
+        )
+        self.assertIn("INSUFFICIENT DRAWS", tab.watchlist_warning.text())
+        self.assertIn("not a prediction", tab.watchlist_warning.text().lower())
+
+        base_report = replace(
+            report,
+            observations=100,
+            results=neutral_results,
+        )
+        above_metrics = replace(
+            base_report.results["heuristic"],
+            z_scores={
+                **base_report.results["heuristic"].z_scores,
+                10: 2.5,
+            },
+            p_values={
+                **base_report.results["heuristic"].p_values,
+                10: 0.012,
+            },
+        )
+        above_report = replace(
+            base_report,
+            results={
+                **base_report.results,
+                "heuristic": above_metrics,
+            },
+        )
+        tab.display_report(
+            above_report,
+            format_report(above_report),
+            (10, 10),
+        )
+        self.assertEqual(
+            tab.conclusion_kpi.value_label.text(),
+            "NOMINAL ABOVE CHANCE",
+        )
+        self.assertIn("NOMINAL ABOVE CHANCE", tab.watchlist_warning.text())
+        self.assertEqual(
+            tab.watchlist_warning.property("state"),
+            "nominal",
+        )
+        tab.copy_watchlist()
+        self.assertIn(
+            "NOMINAL ABOVE CHANCE",
+            QApplication.clipboard().text().splitlines()[0],
+        )
+
+        below_metrics = replace(
+            base_report.results["logistic_ml"],
+            z_scores={
+                **base_report.results["logistic_ml"].z_scores,
+                50: -2.2,
+            },
+            p_values={
+                **base_report.results["logistic_ml"].p_values,
+                50: 0.028,
+            },
+        )
+        below_report = replace(
+            base_report,
+            results={
+                **base_report.results,
+                "logistic_ml": below_metrics,
+            },
+        )
+        tab.display_report(
+            below_report,
+            format_report(below_report),
+            (10, 10),
+        )
+        self.assertEqual(
+            tab.conclusion_kpi.value_label.text(),
+            "NOMINAL BELOW CHANCE",
+        )
+        self.assertIn("NOMINAL BELOW CHANCE", tab.watchlist_warning.text())
+        self.assertEqual(
+            tab.watchlist_warning.property("state"),
+            "inconclusive",
+        )
+
+        tab.clear_history()
+        self.assertEqual(tab.conclusion_kpi.value_label.text(), "NOT RUN")
+        self.assertIn("INCONCLUSIVE", tab.watchlist_warning.text())
+        self.assertIn("not a prediction", tab.watchlist_warning.text().lower())
         tab.close()
 
     def test_stale_run_result_is_ignored(self):

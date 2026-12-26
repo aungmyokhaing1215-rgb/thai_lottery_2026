@@ -1,9 +1,10 @@
 """Walk-forward benchmark controls, run history, audit and report views."""
 
 import csv
+import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QTabWidget,
@@ -44,6 +46,22 @@ from services.ml_benchmark import (
     NextDrawWatchlist,
     PeriodDriftRow,
     WatchlistCandidate,
+)
+from services.validation_stats import (
+    block_bootstrap_hit_summary,
+    block_sign_flip_loss_summary,
+    drift_stability_summary,
+)
+from ui.table_utils import (
+    ALIGN_LEFT,
+    ALIGN_RIGHT,
+    begin_table_update,
+    configure_excel_table,
+    copy_table_to_clipboard,
+    end_table_update,
+    export_table_csv,
+    install_copy_shortcut,
+    make_item,
 )
 from ui.workers import AnalystWorker
 
@@ -212,7 +230,35 @@ class BenchmarkTab(QWidget):
         "CatBoost Hit@10 (%)",
         "CatBoost Log-loss",
         "CatBoost Brier",
+        "Logistic Hit@10 (%)",
+        "Logistic Log-loss",
+        "Logistic Brier",
     ]
+    CONSENSUS_COLUMNS = [
+        "Consensus Rank",
+        "3UP",
+        "Models in Top-K",
+        "Agreement (%)",
+        "Consensus Score (%)",
+        "Mean Probability (%)",
+        "Mean Rank",
+        "Rank Spread",
+        "Models (rank)",
+    ]
+    WATCHLIST_BENCHMARK_COLUMNS = [
+        "Ranker",
+        "Hit@10 (%)",
+        "Hit@50 (%)",
+        "Log-loss",
+        "Brier",
+        "MRR",
+        "Bootstrap p@10",
+        "Loss sign-flip p",
+        "Status",
+    ]
+    WATCHLIST_ROW_RIGHT_COLUMNS = (0, 1, 2, 3, 4, 5, 6)
+    CONSENSUS_RIGHT_COLUMNS = (0, 1, 2, 3, 4, 5, 6, 7)
+    BENCHMARK_RIGHT_COLUMNS = (1, 2, 3, 4, 5, 6, 7)
 
     def __init__(self) -> None:
         super().__init__()
@@ -322,6 +368,7 @@ class BenchmarkTab(QWidget):
         self._build_drift_view()
         self._build_watchlist_view()
         self._build_analyst_view()
+        self._build_watchlist_diagnostics_view()
         layout.addWidget(self.views, 1)
 
     def _build_comparison_view(self) -> None:
@@ -343,9 +390,10 @@ class BenchmarkTab(QWidget):
         )
         self._set_column_widths(
             self.comparison_table,
-            (55, 200, 95, 115, 115, 105, 105, 90, 95, 85, 90, 95, 255),
-            fixed_columns=(1,),
+            (65, 190, 105, 125, 125, 110, 110, 95, 100, 90, 95, 100, 255),
+            header_tooltips=self.COMPARISON_COLUMN_TOOLTIPS,
         )
+        self.comparison_table.setTextElideMode(Qt.TextElideMode.ElideRight)
         for column, title in enumerate(self.COMPARISON_COLUMNS):
             tooltip = self.COMPARISON_COLUMN_TOOLTIPS.get(title)
             header_item = self.comparison_table.horizontalHeaderItem(column)
@@ -370,6 +418,10 @@ class BenchmarkTab(QWidget):
             self.RUN_COLUMNS,
             row_count=0,
             object_name="runHistoryTable",
+        )
+        self._set_column_widths(
+            self.run_history_table,
+            (65, 115, 95, 90, 90, 90, 90, 90, 110, 110, 170),
         )
         self.run_history_table.cellClicked.connect(self._load_run_row)
         page_layout.addWidget(self.run_history_table)
@@ -405,8 +457,8 @@ class BenchmarkTab(QWidget):
         )
         self._set_column_widths(
             self.audit_table,
-            (110, 100, 150, 95, 95, 95, 110, 95, 95, 95, 550, 550),
-            fixed_columns=(2, 4, 5, 6, 8, 9, 10, 11),
+            (115, 105, 155, 95, 100, 100, 115, 95, 100, 100, 560, 560),
+            header_tooltips=self.AUDIT_COLUMN_TOOLTIPS,
         )
         for column, title in enumerate(self.AUDIT_COLUMNS):
             tooltip = self.AUDIT_COLUMN_TOOLTIPS.get(title)
@@ -486,8 +538,7 @@ class BenchmarkTab(QWidget):
         )
         self._set_column_widths(
             self.coverage_table,
-            (140, 140, 110, 170, 120),
-            fixed_columns=(0, 1, 2, 3, 4),
+            (145, 145, 130, 190, 130),
         )
         page_layout.addWidget(self.coverage_table, 1)
         self.views.addTab(page, "Coverage && Gaps")
@@ -508,6 +559,12 @@ class BenchmarkTab(QWidget):
         )
         self.drift_status_label.setObjectName("muted")
         page_layout.addWidget(self.drift_status_label)
+        self.drift_stability_label = QLabel(
+            "Stability ranges will appear after drift evaluation."
+        )
+        self.drift_stability_label.setObjectName("muted")
+        self.drift_stability_label.setWordWrap(True)
+        page_layout.addWidget(self.drift_stability_label)
         self.drift_table = self._new_table(
             self.DRIFT_COLUMNS,
             row_count=0,
@@ -536,6 +593,9 @@ class BenchmarkTab(QWidget):
                 135,
                 105,
                 95,
+                140,
+                120,
+                110,
             ),
             fixed_columns=tuple(range(len(self.DRIFT_COLUMNS))),
         )
@@ -545,15 +605,34 @@ class BenchmarkTab(QWidget):
     def _build_watchlist_view(self) -> None:
         page = QWidget()
         page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setObjectName("watchlistScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.watchlist_scroll = scroll
+        content = QWidget()
+        content.setObjectName("watchlistContent")
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        self.watchlist_content = content
+
         card = QFrame()
         card.setObjectName("panel")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(16, 13, 16, 13)
-        card_layout.setSpacing(10)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(6)
 
         header = QHBoxLayout()
         title = QLabel("Next-Draw Candidate Watchlist (Desk-Research)")
         title.setObjectName("sectionLabel")
+        title.setToolTip(
+            "Run Benchmark to refresh this list from the latest stored MySQL history."
+        )
         header.addWidget(title)
         header.addStretch(1)
         self.watchlist_latest_label = QLabel("Latest recorded draw: —")
@@ -561,29 +640,51 @@ class BenchmarkTab(QWidget):
         header.addWidget(self.watchlist_latest_label)
         card_layout.addLayout(header)
 
+        info_row = QHBoxLayout()
+        info_row.setSpacing(10)
         self.watchlist_target_label = QLabel(
             "Tentative next draw date; verify official GLO schedule: —"
         )
         self.watchlist_target_label.setObjectName("muted")
-        card_layout.addWidget(self.watchlist_target_label)
+        self.watchlist_target_label.setWordWrap(True)
+        self.watchlist_target_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
+        info_row.addWidget(self.watchlist_target_label, 1)
         refresh_hint = QLabel(
-            "Run Benchmark to refresh this list from the latest stored MySQL history."
+            "Run Benchmark to refresh from latest MySQL history."
         )
         refresh_hint.setObjectName("muted")
-        card_layout.addWidget(refresh_hint)
+        refresh_hint.setWordWrap(True)
+        info_row.addWidget(refresh_hint)
+        card_layout.addLayout(info_row)
+
         self.watchlist_probability_note = QLabel(
-            "Ranker Probability = softmax over all 1,000 codes from the raw "
-            "ranker score. It is uncalibrated and not a prediction or "
-            "gambling advice."
+            "Ranker Probability: prior-only temperature-scaled softmax over "
+            "1,000 codes; uncalibrated; not a prediction or gambling advice."
         )
         self.watchlist_probability_note.setObjectName("muted")
         self.watchlist_probability_note.setWordWrap(True)
+        self.watchlist_probability_note.setToolTip(
+            "Ranker Probability = softmax over all 1,000 codes from the raw "
+            "ranker score, temperature-scaled on prior-only validation draws "
+            "when at least 30 validation draws are available. It remains "
+            "approximate and uncalibrated for future draws and is not a "
+            "prediction or gambling advice."
+        )
         card_layout.addWidget(self.watchlist_probability_note)
         self.watchlist_warning = QLabel(
             "Historical heuristic only — benchmark is currently INCONCLUSIVE "
-            "vs. uniform random."
+            "vs. uniform random. Exploratory only; not a prediction."
         )
         self.watchlist_warning.setObjectName("watchlistWarning")
+        self.watchlist_warning.setProperty("state", "inconclusive")
+        self.watchlist_warning.setWordWrap(True)
+        self.watchlist_warning.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred,
+        )
         self.watchlist_warning.setToolTip(
             "Desk-research ranking from historical records only; not a prediction."
         )
@@ -610,8 +711,9 @@ class BenchmarkTab(QWidget):
         card_layout.addLayout(toolbar)
 
         self.watchlist_ranker_views = QTabWidget()
+        self.watchlist_ranker_views.setObjectName("watchlistRankerTabs")
         self.watchlist_tables = {}
-        widths = (65, 75, 115, 150, 110, 120, 85, 110, 430)
+        widths = (75, 85, 125, 165, 120, 130, 100, 120, 480)
         for label, attribute, table_attribute in self.WATCHLIST_RANKER_TABS:
             table = self._new_table(
                 self.WATCHLIST_COLUMNS,
@@ -621,31 +723,30 @@ class BenchmarkTab(QWidget):
             self._set_column_widths(
                 table,
                 widths,
-                fixed_columns=(0, 1, 2, 3, 4, 5, 6, 7),
+                content_columns=(8,),
             )
-            self.watchlist_ranker_views.addTab(table, label)
-            setattr(self, table_attribute, table)
-            self.watchlist_tables[attribute] = table
-        card_layout.addWidget(self.watchlist_ranker_views, 1)
-        page_layout.addWidget(card, 1)
-
-        self.watchlist_ranker_views.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Expanding,
-        )
-        self.watchlist_ranker_views.setMinimumHeight(320)
-        for table in self.watchlist_tables.values():
             table.setSizePolicy(
                 QSizePolicy.Policy.Expanding,
                 QSizePolicy.Policy.Expanding,
             )
-            table.setMinimumHeight(260)
-        for container in (page, card):
-            container.setSizePolicy(
-                QSizePolicy.Policy.Expanding,
-                QSizePolicy.Policy.Expanding,
-            )
-        page_layout.setStretchFactor(card, 1)
+            table.setMinimumHeight(300)
+            self.watchlist_ranker_views.addTab(table, label)
+            setattr(self, table_attribute, table)
+            self.watchlist_tables[attribute] = table
+        self.watchlist_ranker_views.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        self.watchlist_ranker_views.setMinimumHeight(340)
+        card_layout.addWidget(self.watchlist_ranker_views, 1)
+        content_layout.addWidget(card, 1)
+        content.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        content.setMinimumHeight(540)
+        scroll.setWidget(content)
+        page_layout.addWidget(scroll, 1)
         self.views.addTab(page, "Next-Draw Watchlist")
 
     def _build_analyst_view(self) -> None:
@@ -745,6 +846,124 @@ class BenchmarkTab(QWidget):
             return [self._analyst_worker]
         return []
 
+    def _build_watchlist_diagnostics_view(self) -> None:
+        page = QWidget()
+        outer_layout = QVBoxLayout(page)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setObjectName("diagnosticsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.watchlist_diagnostics_scroll = scroll
+        content = QWidget()
+        content.setObjectName("diagnosticsContent")
+        page_layout = QVBoxLayout(content)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(8)
+        top_row = QHBoxLayout()
+        self.watchlist_diag_badge = QLabel(
+            "INCONCLUSIVE — no validated edge"
+        )
+        self.watchlist_diag_badge.setObjectName("conclusionBadge")
+        self.watchlist_diag_badge.setProperty("state", "inconclusive")
+        top_row.addWidget(self.watchlist_diag_badge)
+        top_row.addStretch(1)
+        page_layout.addLayout(top_row)
+        note = QLabel(
+            "Prior-only calibration & diagnostics. Probabilities are "
+            "temperature-scaled on validation draws before the latest target "
+            "when at least 30 validation draws are available; entropy reference "
+            "= ln(1000) ≈ 6.9078; uniform per-code probability = 0.10% "
+            "(Top-K uniform mass = K × 0.10%). Consensus score = sum of "
+            "calibrated probabilities across the six rankers. All exploratory, "
+            "not predictions."
+        )
+        note.setObjectName("coverageNote")
+        note.setWordWrap(True)
+        page_layout.addWidget(note)
+        self.watchlist_diag_summary = QLabel(
+            "Run a benchmark/watchlist to compute calibrated probability "
+            "mass and entropy."
+        )
+        self.watchlist_diag_summary.setObjectName("diagnosticSummary")
+        self.watchlist_diag_summary.setWordWrap(True)
+        self.watchlist_diag_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.watchlist_diag_summary.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        self.watchlist_diag_summary.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Minimum,
+        )
+        self.watchlist_diag_summary.setMinimumHeight(150)
+        page_layout.addWidget(self.watchlist_diag_summary)
+        diagnostics_toolbar = QHBoxLayout()
+        self.copy_consensus_button = QPushButton("Copy Consensus (TSV)")
+        self.copy_consensus_button.clicked.connect(
+            lambda: copy_table_to_clipboard(self.watchlist_consensus_table)
+        )
+        self.export_consensus_button = QPushButton("Export Consensus CSV")
+        self.export_consensus_button.clicked.connect(
+            self.export_consensus_csv
+        )
+        self.export_benchmark_button = QPushButton(
+            "Export Benchmark CSV"
+        )
+        self.export_benchmark_button.clicked.connect(
+            self.export_benchmark_csv
+        )
+        diagnostics_toolbar.addWidget(self.copy_consensus_button)
+        diagnostics_toolbar.addWidget(self.export_consensus_button)
+        diagnostics_toolbar.addWidget(self.export_benchmark_button)
+        diagnostics_toolbar.addStretch(1)
+        page_layout.addLayout(diagnostics_toolbar)
+        page_layout.addWidget(QLabel("Top-K Consensus & Overlap"))
+        self.watchlist_consensus_table = self._new_table(
+            self.CONSENSUS_COLUMNS,
+            row_count=0,
+            object_name="watchlistTable",
+        )
+        self._set_column_widths(
+            self.watchlist_consensus_table,
+            (160, 95, 145, 130, 160, 165, 115, 120, 560),
+            content_columns=(8,),
+        )
+        self.watchlist_consensus_table.setMinimumHeight(260)
+        self.watchlist_consensus_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        page_layout.addWidget(self.watchlist_consensus_table, 1)
+        page_layout.addWidget(
+            QLabel("Latest per-model benchmark & bootstrap diagnostics")
+        )
+        self.watchlist_benchmark_table = self._new_table(
+            self.WATCHLIST_BENCHMARK_COLUMNS,
+            row_count=0,
+            object_name="benchmarkTable",
+        )
+        self._set_column_widths(
+            self.watchlist_benchmark_table,
+            (150, 115, 115, 110, 105, 100, 145, 155, 230),
+        )
+        self.watchlist_benchmark_table.setMinimumHeight(280)
+        self.watchlist_benchmark_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        page_layout.addWidget(self.watchlist_benchmark_table, 1)
+        content.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        content.setMinimumHeight(820)
+        scroll.setWidget(content)
+        outer_layout.addWidget(scroll, 1)
+        self.views.addTab(page, "Watchlist Diagnostics")
+
     @staticmethod
     def _new_table(
         columns: List[str],
@@ -756,18 +975,27 @@ class BenchmarkTab(QWidget):
         table.setHorizontalHeaderLabels(columns)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
         table.setAlternatingRowColors(True)
+        table.setShowGrid(True)
+        table.setWordWrap(False)
+        table.setTextElideMode(Qt.TextElideMode.ElideRight)
         table.verticalHeader().setVisible(False)
         table.verticalHeader().setMinimumSectionSize(28)
         table.verticalHeader().setDefaultSectionSize(30)
-        table.setSortingEnabled(False)
+        table.setSortingEnabled(True)
+        table.horizontalHeader().setSortIndicator(
+            -1,
+            Qt.SortOrder.AscendingOrder,
+        )
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        header = table.horizontalHeader()
-        header.setMinimumSectionSize(80)
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(False)
+        install_copy_shortcut(
+            table,
+            lambda table=table: copy_table_to_clipboard(table),
+        )
         return table
 
     @staticmethod
@@ -775,12 +1003,15 @@ class BenchmarkTab(QWidget):
         table: QTableWidget,
         widths: Tuple[int, ...],
         fixed_columns: Tuple[int, ...] = (),
+        content_columns: Tuple[int, ...] = (),
+        header_tooltips: Optional[Dict[str, str]] = None,
     ) -> None:
-        header = table.horizontalHeader()
-        for column in fixed_columns:
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-        for column, width in enumerate(widths):
-            table.setColumnWidth(column, width)
+        configure_excel_table(
+            table,
+            widths,
+            content_columns=content_columns,
+            header_tooltips=header_tooltips,
+        )
 
     @staticmethod
     def _kpi_card(title: str, value: str) -> QFrame:
@@ -833,6 +1064,7 @@ class BenchmarkTab(QWidget):
             drift_rows,
         )
         self._runs.append(stored_run)
+        sort_state = begin_table_update(self.run_history_table)
         row = self.run_history_table.rowCount()
         self.run_history_table.insertRow(row)
         metrics_h = report.results["heuristic"]
@@ -851,14 +1083,30 @@ class BenchmarkTab(QWidget):
             f"{metrics_ml.log_loss:.4f}",
             conclusion,
         )
+        sort_values = (
+            len(self._runs),
+            params_key[0],
+            params_key[1],
+            report.observations,
+            float(100 * metrics_h.hit_rates[10]),
+            float(100 * metrics_ml.hit_rates[10]),
+            float(100 * metrics_h.hit_rates[50]),
+            float(100 * metrics_ml.hit_rates[50]),
+            float(metrics_h.log_loss),
+            float(metrics_ml.log_loss),
+            conclusion.casefold(),
+        )
         for column, value in enumerate(values):
-            item = QTableWidgetItem(value)
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            if column not in (0, 10):
-                item.setFont(QFont("Consolas", 9))
+            numeric = column in range(10)
+            item = make_item(
+                value,
+                sort_value=sort_values[column],
+                numeric=numeric,
+            )
             if column == 0:
                 item.setData(Qt.ItemDataRole.UserRole, len(self._runs) - 1)
             self.run_history_table.setItem(row, column, item)
+        end_table_update(self.run_history_table, sort_state)
         self.run_history_table.selectRow(row)
         self._show_run(stored_run)
 
@@ -897,23 +1145,34 @@ class BenchmarkTab(QWidget):
         self.coverage_missing_kpi.value_label.setText(
             str(report.missing_slot_estimate)
         )
+        sort_state = begin_table_update(self.coverage_table)
         self.coverage_table.setRowCount(len(report.gaps))
         for row_index, gap in enumerate(report.gaps):
-            values = (
-                gap.prev_date.isoformat(),
-                gap.next_date.isoformat(),
-                str(gap.gap_days),
-                str(gap.expected_missing_slots),
-                gap.severity,
+            cells = (
+                (gap.prev_date.isoformat(), gap.prev_date.isoformat(), False),
+                (gap.next_date.isoformat(), gap.next_date.isoformat(), False),
+                (str(gap.gap_days), gap.gap_days, True),
+                (
+                    str(gap.expected_missing_slots),
+                    gap.expected_missing_slots,
+                    True,
+                ),
+                (gap.severity, gap.severity.casefold(), False),
             )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if column != 4:
-                    item.setFont(QFont("Consolas", 9))
-                if column == 4 and gap.severity == "high":
-                    item.setForeground(QColor("#fbbf24"))
+            for column, (value, sort_value, numeric) in enumerate(cells):
+                item = make_item(
+                    value,
+                    sort_value=sort_value,
+                    numeric=numeric,
+                )
+                if column == 4:
+                    item.setForeground(
+                        QColor("#fbbf24")
+                        if gap.severity == "high"
+                        else QColor("#b6c7dd")
+                    )
                 self.coverage_table.setItem(row_index, column, item)
+        end_table_update(self.coverage_table, sort_state)
 
         if report.date_anomalies:
             notes = "\n".join(f"• {note}" for note in report.date_anomalies)
@@ -927,6 +1186,7 @@ class BenchmarkTab(QWidget):
         self,
         drift_rows: Tuple[PeriodDriftRow, ...],
     ) -> None:
+        sort_state = begin_table_update(self.drift_table)
         self.drift_table.setRowCount(len(drift_rows))
         for row_index, drift in enumerate(drift_rows):
             if drift.observations:
@@ -939,46 +1199,78 @@ class BenchmarkTab(QWidget):
                     f"{drift.start_date.year}–{drift.end_date.year}"
                 )
 
-            def percentage(value: Optional[float]) -> str:
-                return "—" if value is None else f"{100 * value:.2f}"
+            def percentage_pair(
+                value: Optional[float],
+            ) -> Tuple[str, float]:
+                if value is None:
+                    return "—", -1.0
+                return f"{100 * value:.2f}", float(value)
 
-            def metric(value: Optional[float]) -> str:
-                return "—" if value is None else f"{value:.4f}"
+            def metric_pair(
+                value: Optional[float],
+            ) -> Tuple[str, float]:
+                if value is None:
+                    return "—", -1.0
+                return f"{value:.4f}", float(value)
 
-            values = (
-                drift.period_label,
-                date_range,
-                str(drift.observations),
-                percentage(drift.heuristic_hit_10),
-                percentage(drift.ml_hit_10),
-                f"{100 * drift.expected_hit_10:.2f}",
-                metric(drift.heuristic_log_loss),
-                metric(drift.ml_log_loss),
-                metric(drift.heuristic_brier),
-                metric(drift.ml_brier),
-                drift.status,
-                percentage(drift.random_forest_hit_10),
-                metric(drift.random_forest_log_loss),
-                metric(drift.random_forest_brier),
-                percentage(drift.xgboost_hit_10),
-                metric(drift.xgboost_log_loss),
-                metric(drift.xgboost_brier),
-                percentage(drift.catboost_hit_10),
-                metric(drift.catboost_log_loss),
-                metric(drift.catboost_brier),
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if column not in (0, 1, 10):
-                    item.setFont(QFont("Consolas", 9))
+            cells: List[Tuple[str, float | int | str, bool]] = [
+                (drift.period_label, drift.period_label.casefold(), False),
+                (date_range, date_range.casefold(), False),
+                (str(drift.observations), drift.observations, True),
+                (*percentage_pair(drift.heuristic_hit_10), True),
+                (*percentage_pair(drift.ml_hit_10), True),
+                (f"{100 * drift.expected_hit_10:.2f}", drift.expected_hit_10, True),
+                (*metric_pair(drift.heuristic_log_loss), True),
+                (*metric_pair(drift.ml_log_loss), True),
+                (*metric_pair(drift.heuristic_brier), True),
+                (*metric_pair(drift.ml_brier), True),
+                (drift.status, drift.status.casefold(), False),
+                (*percentage_pair(drift.random_forest_hit_10), True),
+                (*metric_pair(drift.random_forest_log_loss), True),
+                (*metric_pair(drift.random_forest_brier), True),
+                (*percentage_pair(drift.xgboost_hit_10), True),
+                (*metric_pair(drift.xgboost_log_loss), True),
+                (*metric_pair(drift.xgboost_brier), True),
+                (*percentage_pair(drift.catboost_hit_10), True),
+                (*metric_pair(drift.catboost_log_loss), True),
+                (*metric_pair(drift.catboost_brier), True),
+                (*percentage_pair(drift.logistic_hit_10), True),
+                (*metric_pair(drift.logistic_log_loss), True),
+                (*metric_pair(drift.logistic_brier), True),
+            ]
+            for column, (value, sort_value, numeric) in enumerate(cells):
+                item = make_item(
+                    value,
+                    sort_value=sort_value,
+                    numeric=numeric,
+                    monospace=numeric,
+                )
                 if column == 10 and drift.status == "insufficient_data":
                     item.setForeground(QColor("#fbbf24"))
                 self.drift_table.setItem(row_index, column, item)
+        end_table_update(self.drift_table, sort_state)
         self.drift_status_label.setText(
             f"{len(drift_rows)} chronological period(s); "
             "Hit@10 is compared with the uniform 1.00% reference. "
             "Tree/boosting columns use the same strictly prior-only periods."
+        )
+        stability = drift_stability_summary(drift_rows)
+        lines = []
+        for model_name, values in stability.items():
+            if not values["evaluated_periods"]:
+                continue
+            lines.append(
+                f"{self.RANKER_LABELS.get(model_name, model_name)}: "
+                f"Hit@10 {100 * values['hit_10_min']:.2f}–"
+                f"{100 * values['hit_10_max']:.2f}% "
+                f"(range {100 * values['hit_10_range']:.2f}pp), "
+                f"log-loss {values['log_loss_min']:.3f}–"
+                f"{values['log_loss_max']:.3f}"
+            )
+        self.drift_stability_label.setText(
+            "\n".join(lines)
+            if lines
+            else "No evaluated drift periods (each needs >=10 held-out draws)."
         )
 
     def display_watchlist(self, watchlist: NextDrawWatchlist) -> None:
@@ -990,6 +1282,9 @@ class BenchmarkTab(QWidget):
             "Tentative next draw date; verify official GLO schedule: "
             f"{watchlist.tentative_target_date.isoformat()}"
         )
+        self._update_watchlist_warning(
+            self._current_run.report if self._current_run else None
+        )
         self._render_watchlist_tables()
         self.copy_watchlist_button.setEnabled(True)
         self.export_watchlist_button.setEnabled(True)
@@ -997,6 +1292,9 @@ class BenchmarkTab(QWidget):
     def _render_watchlist_tables(self) -> None:
         if self._watchlist is None:
             return
+        self._update_watchlist_warning(
+            self._current_run.report if self._current_run else None
+        )
         top_k = int(self.watchlist_top_k.currentData())
         for _, attribute, _ in self.WATCHLIST_RANKER_TABS:
             candidates = getattr(self._watchlist, attribute, ())
@@ -1004,27 +1302,367 @@ class BenchmarkTab(QWidget):
                 self.watchlist_tables[attribute],
                 candidates[:top_k],
             )
+        self._render_watchlist_diagnostics()
+
+    def _render_watchlist_diagnostics(self) -> None:
+        if self._watchlist is None:
+            self.watchlist_consensus_table.setRowCount(0)
+            self.watchlist_diag_summary.setText(
+                "Run a benchmark/watchlist to compute calibrated probability "
+                "mass and entropy."
+            )
+            return
+        top_k = int(self.watchlist_top_k.currentData())
+        uniform_mass = top_k / CODE_COUNT
+        uniform_entropy = math.log(CODE_COUNT)
+        summary_lines = []
+        candidates_by_ranker: Dict[str, Tuple[WatchlistCandidate, ...]] = {}
+        for label, attribute, _ in self.WATCHLIST_RANKER_TABS:
+            candidates = getattr(self._watchlist, attribute, ())[:top_k]
+            candidates_by_ranker[attribute] = candidates
+            mass = sum(candidate.ranker_probability for candidate in candidates)
+            temperature = self._watchlist.temperatures.get(attribute, 1.0)
+            entropy = self._watchlist.model_entropy.get(attribute)
+            entropy_text = "—" if entropy is None else f"{entropy:.3f}"
+            summary_lines.append(
+                f"{label}: T={temperature:.2f} · H={entropy_text} "
+                f"(uniform {uniform_entropy:.3f}) · Top-{top_k} mass "
+                f"{100 * mass:.2f}% vs uniform {100 * uniform_mass:.2f}% "
+                f"({100 * (mass - uniform_mass):+.2f}pp)"
+            )
+        self.watchlist_diag_summary.setText("\n".join(summary_lines))
+
+        code_models: Dict[str, Dict[str, WatchlistCandidate]] = {}
+        for _, attribute, _ in self.WATCHLIST_RANKER_TABS:
+            for candidate in candidates_by_ranker[attribute]:
+                code_models.setdefault(candidate.code, {})[attribute] = candidate
+        ranked_codes = sorted(
+            code_models.items(),
+            key=lambda item: (
+                -sum(candidate.ranker_probability for candidate in item[1].values()),
+                item[0],
+            ),
+        )[:top_k]
+        sort_state = begin_table_update(self.watchlist_consensus_table)
+        self.watchlist_consensus_table.setRowCount(len(ranked_codes))
+        ranker_count = len(self.WATCHLIST_RANKER_TABS)
+        for row_index, (code, models) in enumerate(ranked_codes, start=1):
+            consensus_score = sum(
+                candidate.ranker_probability for candidate in models.values()
+            )
+            ranks = [candidate.rank for candidate in models.values()]
+            agreement = 100 * len(models) / ranker_count
+            model_text = ", ".join(
+                f"{self.RANKER_LABELS.get(attribute, attribute)} "
+                f"#{candidate.rank}"
+                for attribute, candidate in sorted(models.items())
+            )
+            cells = (
+                (str(row_index), row_index, True),
+                (code, int(code), True),
+                (
+                    f"{len(models)}/{ranker_count}",
+                    len(models),
+                    True,
+                ),
+                (f"{agreement:.1f}", float(agreement), True),
+                (
+                    f"{100 * consensus_score:.3f}",
+                    float(consensus_score),
+                    True,
+                ),
+                (
+                    f"{100 * consensus_score / ranker_count:.3f}",
+                    float(consensus_score / ranker_count),
+                    True,
+                ),
+                (
+                    f"{sum(ranks) / len(ranks):.1f}",
+                    float(sum(ranks) / len(ranks)),
+                    True,
+                ),
+                (
+                    str(max(ranks) - min(ranks)),
+                    max(ranks) - min(ranks),
+                    True,
+                ),
+                (model_text, model_text.casefold(), False),
+            )
+            for column, (value, sort_value, numeric) in enumerate(cells):
+                item = make_item(
+                    value,
+                    sort_value=sort_value,
+                    numeric=numeric,
+                    tooltip=model_text if column == 8 else value,
+                )
+                self.watchlist_consensus_table.setItem(
+                    row_index - 1,
+                    column,
+                    item,
+                )
+        end_table_update(
+            self.watchlist_consensus_table,
+            sort_state,
+            content_columns=(8,),
+        )
+
+    def _model_verdict_label(
+        self,
+        report: BenchmarkReport,
+        model_name: str,
+    ) -> str:
+        if not self._has_sufficient_sample(report):
+            return "INSUFFICIENT DRAWS"
+        metrics = report.results[model_name]
+        above = [
+            k
+            for k in TOP_K_VALUES
+            if metrics.p_values[k] < 0.05 and metrics.z_scores[k] > 0
+        ]
+        below = [
+            k
+            for k in TOP_K_VALUES
+            if metrics.p_values[k] < 0.05 and metrics.z_scores[k] < 0
+        ]
+        if above:
+            return "NOMINAL ABOVE K=" + ",".join(str(k) for k in above)
+        if below:
+            return "NOMINAL BELOW K=" + ",".join(str(k) for k in below)
+        return "INCONCLUSIVE"
+
+    def _watchlist_warning_content(
+        self,
+        report: Optional[BenchmarkReport],
+    ) -> Tuple[str, str]:
+        disclaimer = "Exploratory only; not a prediction or gambling advice."
+        if report is None:
+            return (
+                "Historical heuristic only — benchmark is currently "
+                f"INCONCLUSIVE vs. uniform random. {disclaimer}",
+                "inconclusive",
+            )
+        if not self._has_sufficient_sample(report):
+            return (
+                "Historical heuristic only — benchmark shows INSUFFICIENT "
+                f"DRAWS (no model verdict yet). {disclaimer}",
+                "inconclusive",
+            )
+        direction = self._nominal_direction(report)
+        if direction == "above":
+            return (
+                "Historical heuristic only — benchmark shows NOMINAL ABOVE "
+                "CHANCE (uncorrected); exploratory, not a validated "
+                f"prediction. {disclaimer}",
+                "nominal",
+            )
+        if direction == "below":
+            return (
+                "Historical heuristic only — benchmark shows NOMINAL BELOW "
+                f"CHANCE (no edge). {disclaimer}",
+                "inconclusive",
+            )
+        return (
+            "Historical heuristic only — benchmark is INCONCLUSIVE vs. "
+            f"uniform random. {disclaimer}",
+            "inconclusive",
+        )
+
+    def _update_watchlist_warning(
+        self,
+        report: Optional[BenchmarkReport],
+    ) -> None:
+        text, state = self._watchlist_warning_content(report)
+        self.watchlist_warning.setText(text)
+        self.watchlist_warning.setProperty("state", state)
+        self.watchlist_warning.style().unpolish(self.watchlist_warning)
+        self.watchlist_warning.style().polish(self.watchlist_warning)
+
+    def _update_watchlist_verdict_badge(
+        self,
+        report: Optional[BenchmarkReport],
+    ) -> None:
+        if report is None:
+            text = "INCONCLUSIVE — no validated edge"
+            state = "inconclusive"
+        elif not self._has_sufficient_sample(report):
+            text = "INSUFFICIENT DRAWS — no verdict"
+            state = "inconclusive"
+        else:
+            direction = self._nominal_direction(report)
+            if direction == "above":
+                text = "NOMINAL ABOVE CHANCE (uncorrected)"
+                state = "nominal"
+            elif direction == "below":
+                text = "NOMINAL BELOW CHANCE (no edge)"
+                state = "inconclusive"
+            else:
+                text = "INCONCLUSIVE — no validated edge"
+                state = "inconclusive"
+        self.watchlist_diag_badge.setText(text)
+        self.watchlist_diag_badge.setProperty("state", state)
+        self.watchlist_diag_badge.style().unpolish(self.watchlist_diag_badge)
+        self.watchlist_diag_badge.style().polish(self.watchlist_diag_badge)
+
+    def _render_watchlist_benchmark_table(self) -> None:
+        if not self._runs:
+            self.watchlist_benchmark_table.setRowCount(0)
+            self._update_watchlist_verdict_badge(None)
+            return
+        report = self._runs[-1].report
+        self._update_watchlist_verdict_badge(report)
+        models = list(MODEL_NAMES[1:])
+        sort_state = begin_table_update(self.watchlist_benchmark_table)
+        self.watchlist_benchmark_table.setRowCount(len(models))
+        for row_index, model_name in enumerate(models):
+            metrics = report.results[model_name]
+            hit_bootstrap = block_bootstrap_hit_summary(
+                report,
+                model_name,
+                k=10,
+                block_size=10,
+                resamples=200,
+                seed=0,
+            )
+            loss_permutation = block_sign_flip_loss_summary(
+                report,
+                model_name,
+                block_size=10,
+                resamples=200,
+                seed=0,
+            )
+            hit_p = hit_bootstrap["p_value"]
+            loss_p = loss_permutation["p_value"]
+            ranker_label = self.RANKER_LABELS.get(model_name, model_name)
+            verdict = self._model_verdict_label(report, model_name)
+            cells = (
+                (ranker_label, ranker_label.casefold(), False),
+                (
+                    f"{100 * metrics.hit_rates[10]:.2f}",
+                    float(metrics.hit_rates[10]),
+                    True,
+                ),
+                (
+                    f"{100 * metrics.hit_rates[50]:.2f}",
+                    float(metrics.hit_rates[50]),
+                    True,
+                ),
+                (f"{metrics.log_loss:.4f}", float(metrics.log_loss), True),
+                (f"{metrics.brier_score:.4f}", float(metrics.brier_score), True),
+                (f"{metrics.mrr:.4f}", float(metrics.mrr), True),
+                (
+                    "—" if hit_p is None else f"{hit_p:.3f}",
+                    -1.0 if hit_p is None else float(hit_p),
+                    True,
+                ),
+                (
+                    "—" if loss_p is None else f"{loss_p:.3f}",
+                    -1.0 if loss_p is None else float(loss_p),
+                    True,
+                ),
+                (verdict, verdict.casefold(), False),
+            )
+            for column, (value, sort_value, numeric) in enumerate(cells):
+                item = make_item(
+                    value,
+                    sort_value=sort_value,
+                    numeric=numeric,
+                )
+                self.watchlist_benchmark_table.setItem(
+                    row_index,
+                    column,
+                    item,
+                )
+        end_table_update(self.watchlist_benchmark_table, sort_state)
+
+    def _reset_watchlist_diagnostics(self) -> None:
+        self.watchlist_diag_summary.setText(
+            "Run a benchmark/watchlist to compute calibrated probability "
+            "mass and entropy."
+        )
+        self.watchlist_consensus_table.setRowCount(0)
+        self.watchlist_benchmark_table.setRowCount(0)
+        self._update_watchlist_verdict_badge(None)
+        self._update_watchlist_warning(None)
+
+    def _export_table_with_dialog(
+        self,
+        table: QTableWidget,
+        title: str,
+        default_name: str,
+    ) -> None:
+        if table.rowCount() == 0:
+            return
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            title,
+            default_name,
+            "CSV files (*.csv)",
+        )
+        if not filepath:
+            return
+        try:
+            export_table_csv(table, filepath)
+        except Exception as error:
+            QMessageBox.critical(
+                self,
+                "Table export failed",
+                str(error),
+            )
+
+    def export_consensus_csv(self) -> None:
+        self._export_table_with_dialog(
+            self.watchlist_consensus_table,
+            "Export consensus table",
+            "thai_3up_watchlist_consensus.csv",
+        )
+
+    def export_benchmark_csv(self) -> None:
+        self._export_table_with_dialog(
+            self.watchlist_benchmark_table,
+            "Export watchlist benchmark table",
+            "thai_3up_watchlist_benchmark.csv",
+        )
 
     def _populate_watchlist_table(
         self,
         table: QTableWidget,
         candidates: Tuple[WatchlistCandidate, ...],
     ) -> None:
-        reason_column = len(self.WATCHLIST_COLUMNS) - 1
         probability_column = self.WATCHLIST_COLUMNS.index("Ranker Probability")
+        sort_state = begin_table_update(table)
         table.setRowCount(len(candidates))
+        rolling_observations = (
+            self._watchlist.rolling_observations if self._watchlist else 0
+        )
         for row_index, candidate in enumerate(candidates):
             values = self._watchlist_candidate_values(candidate)
+            gap_sort = (
+                -1
+                if candidate.gap_draws is None
+                else int(candidate.gap_draws)
+            )
+            sort_values = (
+                candidate.rank,
+                int(candidate.code),
+                float(candidate.ranker_score),
+                float(candidate.ranker_probability),
+                gap_sort,
+                (
+                    candidate.rolling_frequency / rolling_observations
+                    if rolling_observations
+                    else 0.0
+                ),
+                candidate.digit_sum,
+                candidate.pattern.casefold(),
+                candidate.reason.casefold(),
+            )
             for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setTextAlignment(
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                    if column == reason_column
-                    else Qt.AlignmentFlag.AlignCenter
+                numeric = column in self.WATCHLIST_ROW_RIGHT_COLUMNS
+                item = make_item(
+                    value,
+                    sort_value=sort_values[column],
+                    numeric=numeric,
                 )
-                if column != reason_column:
-                    item.setFont(QFont("Consolas", 9))
-                item.setToolTip(value)
                 if column == probability_column:
                     item.setToolTip(
                         "Softmax over all 1,000 codes from the raw ranker "
@@ -1032,6 +1670,7 @@ class BenchmarkTab(QWidget):
                         "gambling advice."
                     )
                 table.setItem(row_index, column, item)
+        end_table_update(table, sort_state, content_columns=(8,))
 
     def _watchlist_candidate_values(
         self,
@@ -1059,11 +1698,19 @@ class BenchmarkTab(QWidget):
         if self._watchlist is None:
             return
         top_k = int(self.watchlist_top_k.currentData())
+        calibration_line = (
+            "Prior-only temperature: "
+            + ", ".join(
+                f"{label} T="
+                f"{self._watchlist.temperatures.get(attribute, 1.0):.2f}"
+                for label, attribute, _ in self.WATCHLIST_RANKER_TABS
+            )
+        )
         lines = [
-            "Historical heuristic only — benchmark is currently INCONCLUSIVE "
-            "vs. uniform random.",
+            self.watchlist_warning.text(),
             "Ranker Probability = softmax over all 1,000 codes; uncalibrated "
             "and not a prediction.",
+            calibration_line,
             (
                 f"Latest draw: {self._watchlist.latest_draw_date.isoformat()} | "
                 "Tentative next draw date; verify official GLO schedule: "
@@ -1102,9 +1749,9 @@ class BenchmarkTab(QWidget):
         )
         top_k = int(self.watchlist_top_k.currentData())
         notice = (
-            "Historical heuristic only — benchmark is currently INCONCLUSIVE "
-            "vs. uniform random. Ranker Probability is uncalibrated softmax "
-            "over all 1,000 codes; not a prediction."
+            f"{self.watchlist_warning.text()} Ranker Probability is "
+            "uncalibrated softmax over all 1,000 codes with prior-only "
+            "temperature scaling when available; not a prediction."
         )
         try:
             with Path(filepath).open("w", encoding="utf-8-sig", newline="") as stream:
@@ -1153,12 +1800,14 @@ class BenchmarkTab(QWidget):
         )
         self._update_selected_k_kpis()
         self._set_conclusion(report)
+        self._update_watchlist_warning(report)
         self.export_button.setEnabled(True)
         self.export_audit_button.setEnabled(bool(report.audit_rows))
         self.status_label.setText(
             f"Showing run #{run.run_number} "
             f"(min history {run.params_key[0]}, window {run.params_key[1]})"
         )
+        self._render_watchlist_benchmark_table()
         self._reset_analyst()
 
     @staticmethod
@@ -1246,6 +1895,7 @@ class BenchmarkTab(QWidget):
         )
         row = 0
         sample_sufficient = self._has_sufficient_sample(report)
+        sort_state = begin_table_update(self.comparison_table)
         for k in TOP_K_VALUES:
             expected = 100 * k / CODE_COUNT
             for model_name in MODEL_NAMES:
@@ -1263,30 +1913,43 @@ class BenchmarkTab(QWidget):
                         status = "NOMINAL BELOW CHANCE (no edge)"
                 else:
                     status = "INCONCLUSIVE"
-                values = (
-                    str(k),
-                    model_name,
-                    f"{hit:.2f}",
-                    f"{100 * metrics.best_pos_match_at_k[k]:.2f}",
-                    f"{100 * metrics.best_multiset_match_at_k[k]:.2f}",
-                    f"{expected:.2f}",
-                    f"{delta:+.2f}",
-                    f"{metrics.log_loss:.4f}",
-                    f"{metrics.brier_score:.4f}",
-                    f"{metrics.mrr:.4f}",
-                    f"{metrics.z_scores[k]:.3f}",
-                    f"{metrics.p_values[k]:.4f}",
-                    status,
+                cells = (
+                    (str(k), k, True),
+                    (model_name, model_name, False),
+                    (f"{hit:.2f}", float(hit), True),
+                    (
+                        f"{100 * metrics.best_pos_match_at_k[k]:.2f}",
+                        float(metrics.best_pos_match_at_k[k]),
+                        True,
+                    ),
+                    (
+                        f"{100 * metrics.best_multiset_match_at_k[k]:.2f}",
+                        float(metrics.best_multiset_match_at_k[k]),
+                        True,
+                    ),
+                    (f"{expected:.2f}", float(expected), True),
+                    (f"{delta:+.2f}", float(delta), True),
+                    (f"{metrics.log_loss:.4f}", float(metrics.log_loss), True),
+                    (f"{metrics.brier_score:.4f}", float(metrics.brier_score), True),
+                    (f"{metrics.mrr:.4f}", float(metrics.mrr), True),
+                    (
+                        f"{metrics.z_scores[k]:.3f}",
+                        float(metrics.z_scores[k]),
+                        True,
+                    ),
+                    (
+                        f"{metrics.p_values[k]:.4f}",
+                        float(metrics.p_values[k]),
+                        True,
+                    ),
+                    (status, status.casefold(), False),
                 )
-                for column, value in enumerate(values):
-                    item = QTableWidgetItem(value)
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                        if column in (1, 12)
-                        else Qt.AlignmentFlag.AlignCenter
+                for column, (value, sort_value, numeric) in enumerate(cells):
+                    item = make_item(
+                        value,
+                        sort_value=sort_value,
+                        numeric=numeric,
                     )
-                    if column not in (1, 12):
-                        item.setFont(QFont("Consolas", 9))
                     if delta > 0 and model_name != "uniform_random" and column in (2, 6):
                         item.setBackground(QColor("#15352f"))
                         item.setToolTip(
@@ -1317,6 +1980,7 @@ class BenchmarkTab(QWidget):
                         )
                     self.comparison_table.setItem(row, column, item)
                 row += 1
+        end_table_update(self.comparison_table, sort_state)
 
     def _audit_k_changed(self) -> None:
         if self._current_run is not None:
@@ -1366,36 +2030,67 @@ class BenchmarkTab(QWidget):
             visible.append((audit_index, audit_row))
 
         self._visible_audit_rows = visible
+        sort_state = begin_table_update(self.audit_table)
         self.audit_table.setRowCount(len(visible))
         for table_row, (audit_index, audit_row) in enumerate(visible):
-            values = (
-                audit_row.draw_date.isoformat(),
-                audit_row.actual_3up,
-                str(audit_row.heuristic_rank),
-                "Yes" if audit_row.heuristic_hit_k[k] else "No",
-                str(audit_row.heuristic_max_pos_match[k]),
-                str(audit_row.heuristic_max_multiset_match[k]),
-                str(audit_row.ml_rank),
-                "Yes" if audit_row.ml_hit_k[k] else "No",
-                str(audit_row.ml_max_pos_match[k]),
-                str(audit_row.ml_max_multiset_match[k]),
-                ", ".join(audit_row.heuristic_top_10),
-                ", ".join(audit_row.ml_top_10),
+            cells = (
+                (audit_row.draw_date.isoformat(), audit_index, False),
+                (audit_row.actual_3up, int(audit_row.actual_3up), True),
+                (str(audit_row.heuristic_rank), audit_row.heuristic_rank, True),
+                (
+                    "Yes" if audit_row.heuristic_hit_k[k] else "No",
+                    int(audit_row.heuristic_hit_k[k]),
+                    False,
+                ),
+                (
+                    str(audit_row.heuristic_max_pos_match[k]),
+                    audit_row.heuristic_max_pos_match[k],
+                    True,
+                ),
+                (
+                    str(audit_row.heuristic_max_multiset_match[k]),
+                    audit_row.heuristic_max_multiset_match[k],
+                    True,
+                ),
+                (str(audit_row.ml_rank), audit_row.ml_rank, True),
+                (
+                    "Yes" if audit_row.ml_hit_k[k] else "No",
+                    int(audit_row.ml_hit_k[k]),
+                    False,
+                ),
+                (
+                    str(audit_row.ml_max_pos_match[k]),
+                    audit_row.ml_max_pos_match[k],
+                    True,
+                ),
+                (
+                    str(audit_row.ml_max_multiset_match[k]),
+                    audit_row.ml_max_multiset_match[k],
+                    True,
+                ),
+                (
+                    ", ".join(audit_row.heuristic_top_10),
+                    ", ".join(audit_row.heuristic_top_10).casefold(),
+                    False,
+                ),
+                (
+                    ", ".join(audit_row.ml_top_10),
+                    ", ".join(audit_row.ml_top_10).casefold(),
+                    False,
+                ),
             )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setTextAlignment(
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                    if column in (10, 11)
-                    else Qt.AlignmentFlag.AlignCenter
+            for column, (value, sort_value, numeric) in enumerate(cells):
+                item = make_item(
+                    value,
+                    sort_value=sort_value,
+                    numeric=numeric,
+                    monospace=numeric or column in (10, 11),
+                    font_size=8 if column in (10, 11) else 9,
                 )
-                if column in (10, 11):
-                    item.setFont(QFont("Consolas", 8))
-                else:
-                    item.setFont(QFont("Consolas", 9))
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, audit_index)
                 self.audit_table.setItem(table_row, column, item)
+        end_table_update(self.audit_table, sort_state)
 
     def _render_partial_match_summary(
         self,
@@ -1538,6 +2233,7 @@ class BenchmarkTab(QWidget):
         self.export_audit_button.setEnabled(False)
         self.status_label.setText("No benchmark run yet")
         self.clear_analysis()
+        self._reset_watchlist_diagnostics()
         self._reset_analyst()
 
     def show_error(self, message: str) -> None:

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from services.ml_benchmark import (
     MIN_BENCHMARK_OBSERVATIONS,
+    MODEL_NAMES,
     PARTIAL_MATCH_THRESHOLD,
     TOP_K_VALUES,
     UNIFORM_MULTISET_MATCH2_PROBABILITY,
@@ -875,6 +876,56 @@ class PartialMatchTests(unittest.TestCase):
         self.assertGreater(logistic.hit_rates[10], 0.5)
         self.assertGreater(logistic.mrr, 0.1)
         self.assertLess(logistic.log_loss, 6.0)
+
+    def test_watchlist_prior_only_calibration_and_entropy(self):
+        rows = _rows_for_dates(
+            date(2024, 1, 1) + timedelta(days=3 * index)
+            for index in range(70)
+        )
+
+        watchlist = build_next_draw_watchlist(
+            rows,
+            rolling_window=10,
+            top_k=10,
+        )
+
+        self.assertEqual(
+            set(watchlist.temperatures),
+            set(MODEL_NAMES) - {"uniform_random"},
+        )
+        self.assertTrue(
+            all(
+                0.0 < temperature <= 50.0
+                for temperature in watchlist.temperatures.values()
+            )
+        )
+        self.assertEqual(
+            set(watchlist.model_entropy),
+            set(MODEL_NAMES) - {"uniform_random"},
+        )
+        for entropy in watchlist.model_entropy.values():
+            self.assertGreaterEqual(entropy, 0.0)
+            self.assertLessEqual(entropy, math.log(1000.0) + 1e-6)
+        for attribute in (
+            "heuristic",
+            "statistical_ml",
+            "logistic_ml",
+            "random_forest",
+            "xgboost",
+            "catboost",
+        ):
+            candidates = getattr(watchlist, attribute)
+            self.assertEqual(len(candidates), 10)
+            self.assertTrue(
+                all(0.0 < candidate.ranker_probability <= 1.0 for candidate in candidates)
+            )
+            self.assertEqual(
+                [candidate.ranker_score for candidate in candidates],
+                sorted(
+                    (candidate.ranker_score for candidate in candidates),
+                    reverse=True,
+                ),
+            )
 
     def test_partial_match_rates_are_deterministic_and_order_independent(self):
         rows = _draws()

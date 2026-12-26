@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Thai Lottery Intelligence — demo</title>
+<meta name="description" content="เดินดูแดชบอร์ดสถิติหวยไทย ทำงานในเบราว์เซอร์ล้วนบนผลรางวัลจริง 780 งวด">
+<script>
+  // HyperUI light-first theme — no-FOUC (mirror app ; same key lottery_theme)
+  (function(){var t='light';try{var s=localStorage.getItem('lottery_theme');if(s==='light'||s==='dark')t=s;}catch(e){}document.documentElement.dataset.theme=t;})();
+</script>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* HyperUI light-first — gold brand primary (mirror static/app.css port) */
+:root{
+  --bg:#f9fafb;--surface:#ffffff;--surface2:#f3f4f6;--surface3:#e5e7eb;
+  --gold:#b45309;--gold2:#d97706;--gold-dim:#d97706;--gold-soft:rgba(180,83,9,.08);
+  --text:#111827;--text2:#374151;--text3:#6b7280;
+  --green:#16a34a;--red:#dc2626;--orange:#d97706;--blue:#0284c7;--purple:#7c3aed;
+  --border:rgba(15,23,42,.10);--border2:rgba(15,23,42,.07);--fill:rgba(15,23,42,.02);
+  --radius:12px;--radius-btn:8px;--radius-badge:6px;
+  --shadow-card:0 1px 2px rgba(16,24,40,.06),0 1px 3px rgba(16,24,40,.10);
+  --sidebar:220px;
+  --font:'Noto Sans Thai',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,monospace;
+}
+[data-theme='dark']{
+  --bg:#111827;--surface:#1f2937;--surface2:#374151;--surface3:#4b5563;
+  --gold:#ffd60a;--gold2:#ffe14d;--gold-dim:#a88400;--gold-soft:rgba(255,214,10,.10);
+  --text:#f9fafb;--text2:#e5e7eb;--text3:#9ca3af;
+  --green:#4ade80;--red:#f87171;--orange:#fbbf24;--blue:#38bdf8;--purple:#c084fc;
+  --border:rgba(255,255,255,.14);--border2:rgba(255,255,255,.09);--fill:rgba(255,255,255,.02);
+  --shadow-card:0 0 0 .5px rgba(255,255,255,.06) inset,0 8px 24px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+
+.ribbon{background:var(--gold-soft);border-bottom:1px solid var(--gold-dim);color:var(--gold2);padding:9px 18px;font-size:.82rem;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.ribbon b{color:var(--gold)}
+.ribbon a{margin-left:auto;color:var(--gold);text-decoration:none;font-family:var(--mono);font-size:.7rem;border:1px solid var(--gold-dim);border-radius:var(--radius-badge);padding:4px 10px}
+.ribbon a:hover{background:var(--gold-dim);color:#000}
+.theme-toggle{margin-left:4px;background:var(--gold-soft);border:1px solid var(--gold-dim);color:var(--gold);border-radius:8px;padding:4px 10px;font-size:.8rem;cursor:pointer;font-family:inherit}
+.theme-toggle:hover{background:rgba(180,83,9,.18)}
+
+.shell{display:grid;grid-template-columns:var(--sidebar) 1fr;min-height:calc(100% - 40px)}
+
+/* sidebar */
+.side{background:var(--surface);border-right:1px solid var(--border2);padding:20px 0;display:flex;flex-direction:column}
+.logo{padding:0 18px 20px}
+.logo-title{font-size:1.02rem;font-weight:700}
+.logo-sub{font-size:.72rem;color:var(--text3);margin-top:2px}
+.nav-item{display:flex;align-items:center;gap:10px;padding:9px 18px;color:var(--text2);cursor:pointer;font-size:.9rem;border-left:2px solid transparent;background:none;border-top:0;border-right:0;border-bottom:0;width:100%;text-align:left;font-family:inherit}
+.nav-item:hover{background:var(--surface2);color:var(--text)}
+.nav-item.active{background:rgba(255,214,10,.10);color:var(--gold);border-left-color:var(--gold)}
+.nav-icon{width:18px;text-align:center}
+.side-foot{margin-top:auto;padding:14px 18px 0;font-size:.68rem;color:var(--text3);line-height:1.7;border-top:1px solid var(--border2)}
+
+/* main */
+.main{padding:22px 26px 70px;min-width:0}
+.card{background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius);box-shadow:var(--shadow-card);padding:20px;margin-bottom:16px}
+.card h2{font-size:1.05rem;font-weight:600}
+.card .sub{color:var(--text3);font-size:.84rem;margin-top:2px}
+
+.hero-top{display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.status{margin-left:auto;font-size:.75rem;color:var(--green);background:rgba(48,209,88,.12);border:1px solid rgba(48,209,88,.3);border-radius:var(--radius-badge);padding:4px 10px;white-space:nowrap}
+
+.p1-label{font-size:.72rem;color:var(--text3);letter-spacing:.06em;margin:20px 0 8px}
+.digits{display:flex;gap:8px;flex-wrap:wrap}
+.digit{width:52px;height:66px;border-radius:10px;background:linear-gradient(180deg,var(--surface3),var(--surface2));border:1px solid var(--border);display:grid;place-items:center;font-family:var(--mono);font-size:1.9rem;font-weight:600;color:var(--gold)}
+
+.subprizes{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-top:18px}
+.sp{background:var(--surface2);border:1px solid var(--border2);border-radius:10px;padding:11px 13px}
+.sp .k{font-size:.7rem;color:var(--text3)}
+.sp .v{font-family:var(--mono);font-size:1.15rem;font-weight:600;color:var(--text);margin-top:3px}
+
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px}
+.kpi .k{font-size:.75rem;color:var(--text3)}
+.kpi .v{font-family:var(--mono);font-size:1.7rem;font-weight:600;margin:5px 0 2px}
+.kpi .s{font-size:.72rem;color:var(--text3)}
+.kpi .v.gold{color:var(--gold)}
+
+.btnrow{display:flex;gap:9px;flex-wrap:wrap;margin-top:20px}
+.btn{font-family:inherit;font-size:.85rem;padding:9px 16px;border-radius:var(--radius-btn);cursor:pointer;border:1px solid var(--border);background:var(--surface2);color:var(--text)}
+.btn:hover{background:var(--surface3)}
+.btn.gold{background:var(--gold);border-color:var(--gold);color:#161618;font-weight:600}
+.btn.gold:hover{background:var(--gold2)}
+.btn:disabled{opacity:.5;cursor:default}
+
+table{width:100%;border-collapse:collapse;font-size:.83rem}
+th{text-align:left;font-size:.72rem;color:var(--text3);font-weight:500;padding:9px 11px;border-bottom:1px solid var(--border2)}
+td{padding:9px 11px;border-bottom:1px solid var(--border2)}
+td.num,th.num{text-align:right;font-family:var(--mono)}
+td.n{font-family:var(--mono);color:var(--gold);font-weight:600}
+tr:hover td{background:var(--fill)}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.pos{color:var(--green)} .neg{color:var(--red)} .zero{color:var(--text3)}
+
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.chip{font-size:.8rem;color:var(--text2);background:var(--surface2);border:1px solid var(--border2);border-radius:16px;padding:6px 14px;cursor:pointer;font-family:inherit}
+.chip.on{background:rgba(255,214,10,.14);border-color:var(--gold-dim);color:var(--gold)}
+
+.note{border-left:2px solid var(--blue);background:rgba(2,132,199,.08);padding:11px 14px;border-radius:0 6px 6px 0;font-size:.85rem;color:var(--blue);margin-top:14px}
+.warn{border-left:2px solid var(--orange);background:rgba(217,119,6,.08);padding:11px 14px;border-radius:0 6px 6px 0;font-size:.85rem;color:var(--orange)}
+
+.view{display:none} .view.on{display:block}
+.hint{font-size:.75rem;color:var(--text3)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+
+@media (max-width:860px){
+  :root{--sidebar:0px}
+  .shell{grid-template-columns:1fr}
+  .side{display:none}
+  .main{padding:16px 14px 60px}
+  .digit{width:44px;height:56px;font-size:1.5rem}
+}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+</style>
+</head>
+<body>
+
+<div class="ribbon">
+  <b>demo</b>
+  <span>หน้านี้เป็นแอปตัวจริงย่อส่วน ทำงานในเบราว์เซอร์ล้วน ไม่มี backend ข้อมูลคือผลรางวัลจริงที่ scrape มา 780 งวด</span>
+  <a href="https://github.com/Olay097056/thai-lottery-stats">GITHUB</a>
+  <button class="theme-toggle" id="theme-toggle" type="button" onclick="toggleTheme()" title="สลับโหมดมืด/สว่าง" aria-label="สลับโหมดมืด/สว่าง">🌙</button>
+</div>
+
+<div class="shell">
+  <aside class="side">
+    <div class="logo">
+      <div class="logo-title">🎯 Lottery Intel</div>
+      <div class="logo-sub">Thai Stats Dashboard</div>
+    </div>
+    <button class="nav-item active" data-v="dashboard" type="button"><span class="nav-icon">📊</span>Dashboard</button>
+    <button class="nav-item" data-v="frequency" type="button"><span class="nav-icon">📋</span>ตารางความถี่</button>
+    <button class="nav-item" data-v="formula" type="button"><span class="nav-icon">🔮</span>ทำนาย / สูตร</button>
+    <button class="nav-item" data-v="history" type="button"><span class="nav-icon">📅</span>ผลย้อนหลัง</button>
+    <button class="nav-item" data-v="backtest" type="button"><span class="nav-icon">⚗️</span>Backtest</button>
+    <div class="side-foot">
+      หน้า “ไม่รู้ซื้ออะไรดี” กับ “จัดชุดซื้อ” ไม่ได้อยู่ใน demo
+      เพราะต้องใช้ backend ดูได้ใน repo
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ── dashboard ─────────────────────────────────────── -->
+    <div class="view on" id="v-dashboard">
+      <div class="card">
+        <div class="hero-top">
+          <div>
+            <h2>Dashboard</h2>
+            <div class="sub">ภาพรวมข้อมูลหวยไทยและจุดที่ควรดูต่อ</div>
+          </div>
+          <div class="status" id="status">กำลังโหลด…</div>
+        </div>
+
+        <div class="p1-label">รางวัลที่ 1 ล่าสุด</div>
+        <div class="digits" id="digits"></div>
+
+        <div class="subprizes" id="subprizes"></div>
+
+        <div class="btnrow">
+          <button class="btn gold" data-go="formula" type="button">ทำนายงวดถัดไป</button>
+          <button class="btn" data-go="backtest" type="button">ดู Backtest</button>
+          <button class="btn" data-go="history" type="button">ดูผลย้อนหลัง</button>
+        </div>
+      </div>
+
+      <div class="kpis">
+        <div class="card kpi"><div class="k">งวดถัดไป</div><div class="v gold" id="kpi-next">—</div><div class="s" id="kpi-next-sub">—</div></div>
+        <div class="card kpi"><div class="k">ข้อมูลล่าสุด</div><div class="v" id="kpi-latest">—</div><div class="s" id="kpi-latest-sub">—</div></div>
+        <div class="card kpi"><div class="k">งวดทั้งหมด</div><div class="v" id="kpi-total">—</div><div class="s" id="kpi-total-sub">—</div></div>
+      </div>
+
+      <div class="card">
+        <h2>เลข 3 ตัวบนที่ออกบ่อยสุด</h2>
+        <div class="sub">นับจาก 24 งวดล่าสุด</div>
+        <div class="scroll" style="margin-top:14px">
+          <table><thead><tr><th class="num">#</th><th>เลข</th><th class="num">ออกกี่ครั้ง</th><th>ออกล่าสุด</th></tr></thead>
+          <tbody id="hot"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── frequency ─────────────────────────────────────── -->
+    <div class="view" id="v-frequency">
+      <div class="card">
+        <h2>ตารางความถี่</h2>
+        <div class="sub">นับจากผลรางวัลจริงทั้งหมดที่มีในไฟล์</div>
+        <div class="chips" id="freq-chips" style="margin-top:16px"></div>
+        <div class="scroll">
+          <table><thead><tr><th class="num">อันดับ</th><th>เลข</th><th class="num">ออกกี่ครั้ง</th><th class="num">สัดส่วน</th><th>ออกล่าสุด</th></tr></thead>
+          <tbody id="freq"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── formula ───────────────────────────────────────── -->
+    <div class="view" id="v-formula">
+      <div class="card">
+        <h2>ทำนาย / สูตร</h2>
+        <div class="sub">เลขที่แต่ละสูตรให้สำหรับงวดถัดไป คำนวณสดจาก <code>formula-engine.js</code> ตัวจริง</div>
+        <div class="warn" style="margin-top:14px">
+          ตัวเลขพวกนี้ไม่ได้แปลว่าจะถูก ดูค่า Edge ของแต่ละสูตรได้ที่หน้า Backtest
+          ส่วนใหญ่ไม่ชนะการสุ่ม
+        </div>
+        <div class="scroll" style="margin-top:14px">
+          <table><thead><tr><th>สูตร</th><th>เล็งช่อง</th><th>เลขที่ให้</th></tr></thead>
+          <tbody id="formulas"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── history ───────────────────────────────────────── -->
+    <div class="view" id="v-history">
+      <div class="card">
+        <h2>ผลย้อนหลัง</h2>
+        <div class="sub">40 งวดล่าสุด</div>
+        <div class="scroll" style="margin-top:14px">
+          <table><thead><tr><th>งวด</th><th>รางวัลที่ 1</th><th>3 ตัวบน</th><th>3 ตัวหน้า</th><th>3 ตัวล่าง</th><th>2 ตัวล่าง</th></tr></thead>
+          <tbody id="history"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── backtest ──────────────────────────────────────── -->
+    <div class="view" id="v-backtest">
+      <div class="card">
+        <h2>Backtest</h2>
+        <div class="sub">ให้คะแนนทุกสูตรกับผลรางวัลจริง โดยหักเส้นฐานของการสุ่มออกแล้ว</div>
+        <div class="note" style="margin-top:14px">
+          <b>Edge = อัตราถูกจริง − อัตราที่ควรถูกด้วยการสุ่ม</b> ของการแทงประเภทนั้น
+          ถ้าไม่หักเส้นฐาน สูตรที่ทายเลข 2 ตัวจะดูเก่งกว่าสูตรที่ทายเลข 3 ตัวเสมอ
+          ทั้งที่ยากคนละระดับ
+          <br>สูตรที่เล็ง pool รางวัล (I / J2 / HM) ไม่อยู่ในหน้านี้
+          เพราะต้องประกอบ pool รางวัล 1–5 ต่องวด หนักเกินกว่าจะรันสดในเบราว์เซอร์
+        </div>
+        <div class="chips" style="margin-top:16px">
+          <button class="chip" data-n="50" type="button">50 งวดล่าสุด</button>
+          <button class="chip on" data-n="100" type="button">100 งวด</button>
+          <button class="chip" data-n="200" type="button">200 งวด</button>
+          <button class="chip" data-n="400" type="button">400 งวด</button>
+          <span class="hint" id="bt-status" style="align-self:center">พร้อม</span>
+        </div>
+        <div id="bt-out"></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="../static/formula-engine.js"></script>
+<script>
+(function(){
+  "use strict";
+  // HyperUI theme (same key as the main app → shared preference)
+  function _applyTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('lottery_theme',t);}catch(e){}var b=document.getElementById('theme-toggle');if(b)b.textContent=t==='dark'?'☀️':'🌙';}
+  function getTheme(){try{var s=localStorage.getItem('lottery_theme');if(s==='light'||s==='dark')return s;}catch(e){}return document.documentElement.dataset.theme==='dark'?'dark':'light';}
+  window.toggleTheme=function(){_applyTheme(getTheme()==='dark'?'light':'dark');};
+  _applyTheme(getTheme());
+  var rows = [], N = 100, busy = false, freqCol = "top3";
+
+  var TH_MONTH = ["ม.ค.","ก.พ.","มี.ค.","เม.ย.","พ.ค.","มิ.ย.","ก.ค.","ส.ค.","ก.ย.","ต.ค.","พ.ย.","ธ.ค."];
+  function thDate(iso){
+    if (!iso) return "—";
+    var p = iso.split("-");
+    return (+p[2]) + " " + TH_MONTH[+p[1]-1] + " " + (+p[0] + 543);
+  }
+  function esc(s){ return String(s).replace(/[&<>"]/g,function(c){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
+  function pad(v,w){ return String(v||"").padStart(w,"0"); }
+
+  var SKIP = {pool6:1, pool_tail3:1, pool6_14:1, pool14_tail3:1};
+
+  function parseCSV(text){
+    var lines = text.trim().split(/\r?\n/), head = lines[0].split(","), out = [];
+    for (var i=1;i<lines.length;i++){
+      var c = lines[i].split(","), o = {};
+      for (var j=0;j<head.length;j++) o[head[j]] = c[j] || "";
+      if (o.date && o.bottom2) out.push(o);
+    }
+    out.sort(function(a,b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+    return out;
+  }
+
+  /* ── dashboard ───────────────────────────────────────────── */
+  function nextDrawDate(){
+    var d = new Date(), y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
+    if (day < 16) return new Date(y, m, 16);
+    return new Date(y, m+1, 1);
+  }
+
+  function renderDashboard(){
+    var L = rows[0];
+    document.getElementById("status").textContent = "พร้อมใช้งาน · " + thDate(L.date);
+
+    document.getElementById("digits").innerHTML =
+      pad(L.prize1,6).split("").map(function(d){ return '<div class="digit">' + d + '</div>'; }).join("");
+
+    var sp = [
+      ["3 ตัวบน", pad(L.top3,3)],
+      ["2 ตัวบน", pad(L.top2,2)],
+      ["3 ตัวหน้า", pad(L.front3_1,3) + " / " + pad(L.front3_2,3)],
+      ["3 ตัวล่าง", pad(L.back3_1,3) + " / " + pad(L.back3_2,3)],
+      ["2 ตัวล่าง", pad(L.bottom2,2)],
+      ["วันที่", thDate(L.date)]
+    ];
+    document.getElementById("subprizes").innerHTML = sp.map(function(x){
+      return '<div class="sp"><div class="k">' + x[0] + '</div><div class="v">' + esc(x[1]) + '</div></div>';
+    }).join("");
+
+    var nd = nextDrawDate(), diff = nd - new Date();
+    var days = Math.max(0, Math.floor(diff/86400000));
+    var hrs = Math.max(0, Math.floor(diff/3600000) % 24);
+    document.getElementById("kpi-next").textContent = days + " วัน " + hrs + " ชม.";
+    document.getElementById("kpi-next-sub").textContent =
+      "งวด " + nd.getDate() + " " + TH_MONTH[nd.getMonth()] + " " + (nd.getFullYear()+543);
+
+    document.getElementById("kpi-latest").textContent = thDate(L.date);
+    document.getElementById("kpi-latest-sub").textContent = "งวดล่าสุดที่มีข้อมูล";
+    document.getElementById("kpi-total").textContent = rows.length.toLocaleString();
+    document.getElementById("kpi-total-sub").textContent = "ตั้งแต่ " + thDate(rows[rows.length-1].date);
+
+    /* hot top3 over the last 24 draws */
+    var win = rows.slice(0,24), c = {}, last = {};
+    win.forEach(function(r){
+      var v = pad(r.top3,3);
+      c[v] = (c[v]||0)+1;
+      if (!last[v]) last[v] = r.date;
+    });
+    var hot = Object.keys(c).sort(function(a,b){ return c[b]-c[a] || (last[b] < last[a] ? -1 : 1); }).slice(0,10);
+    document.getElementById("hot").innerHTML = hot.map(function(v,i){
+      return '<tr><td class="num">' + (i+1) + '</td><td class="n">' + v + '</td>'
+           + '<td class="num">' + c[v] + '</td><td>' + thDate(last[v]) + '</td></tr>';
+    }).join("");
+  }
+
+  /* ── frequency ───────────────────────────────────────────── */
+  var FREQ_COLS = [
+    {k:"top3", label:"3 ตัวบน", w:3},
+    {k:"bottom2", label:"2 ตัวล่าง", w:2},
+    {k:"top2", label:"2 ตัวบน", w:2},
+    {k:"front3_1", label:"3 ตัวหน้า (ใบ 1)", w:3},
+    {k:"back3_1", label:"3 ตัวล่าง (ใบ 1)", w:3}
+  ];
+  function renderFreqChips(){
+    document.getElementById("freq-chips").innerHTML = FREQ_COLS.map(function(c){
+      return '<button class="chip' + (c.k === freqCol ? " on" : "") + '" data-f="' + c.k + '" type="button">' + c.label + '</button>';
+    }).join("");
+    document.querySelectorAll("[data-f]").forEach(function(b){
+      b.addEventListener("click", function(){ freqCol = b.getAttribute("data-f"); renderFreqChips(); renderFreq(); });
+    });
+  }
+  function renderFreq(){
+    var meta = FREQ_COLS.filter(function(c){ return c.k === freqCol; })[0];
+    var c = {}, last = {}, total = 0;
+    rows.forEach(function(r){
+      var v = r[freqCol]; if (!v) return;
+      v = pad(v, meta.w);
+      c[v] = (c[v]||0)+1; total++;
+      if (!last[v]) last[v] = r.date;
+    });
+    var keys = Object.keys(c).sort(function(a,b){ return c[b]-c[a]; }).slice(0,40);
+    document.getElementById("freq").innerHTML = keys.map(function(v,i){
+      return '<tr><td class="num">' + (i+1) + '</td><td class="n">' + v + '</td>'
+           + '<td class="num">' + c[v] + '</td>'
+           + '<td class="num">' + (c[v]/total*100).toFixed(2) + '%</td>'
+           + '<td>' + thDate(last[v]) + '</td></tr>';
+    }).join("");
+  }
+
+  /* ── formula outputs for the next draw ───────────────────── */
+  function renderFormulas(){
+    var prev = rows[0], iso = (function(){
+      var d = nextDrawDate();
+      return d.getFullYear() + "-" + pad(d.getMonth()+1,2) + "-" + pad(d.getDate(),2);
+    })();
+    var frs;
+    try { frs = _computeFormulasBatch(prev, iso, rows.slice(1,201)) || []; }
+    catch(e){ document.getElementById("formulas").innerHTML =
+      '<tr><td colspan="3">คำนวณไม่สำเร็จ: ' + esc(e.message) + '</td></tr>'; return; }
+
+    document.getElementById("formulas").innerHTML = frs.filter(function(f){
+      return f && f.preds && f.preds.length;
+    }).map(function(f){
+      var meta = _formulaBaselineForField(f.field, f.preds.length);
+      return '<tr><td>' + esc(f.name) + '</td>'
+           + '<td style="color:var(--text3)">' + esc(meta && meta.typeLabel || f.field) + '</td>'
+           + '<td class="n">' + f.preds.slice(0,12).map(esc).join(" ") + '</td></tr>';
+    }).join("");
+  }
+
+  /* ── history ─────────────────────────────────────────────── */
+  function renderHistory(){
+    document.getElementById("history").innerHTML = rows.slice(0,40).map(function(r){
+      return '<tr><td>' + thDate(r.date) + '</td>'
+           + '<td class="n">' + pad(r.prize1,6) + '</td>'
+           + '<td class="n">' + pad(r.top3,3) + '</td>'
+           + '<td>' + pad(r.front3_1,3) + " / " + pad(r.front3_2,3) + '</td>'
+           + '<td>' + pad(r.back3_1,3) + " / " + pad(r.back3_2,3) + '</td>'
+           + '<td class="n">' + pad(r.bottom2,2) + '</td></tr>';
+    }).join("");
+  }
+
+  /* ── backtest ────────────────────────────────────────────── */
+  function backtest(n){
+    var acc = {}, usable = Math.min(n, rows.length - 202);
+    for (var i=0;i<usable;i++){
+      var target = rows[i], prev = rows[i+1], hist = rows.slice(i+2, i+202), frs;
+      try { frs = _computeFormulasBatch(prev, target.date, hist) || []; } catch(e){ continue; }
+      for (var k=0;k<frs.length;k++){
+        var fr = frs[k];
+        if (!fr || !fr.preds || !fr.preds.length || SKIP[fr.field]) continue;
+        var a = acc[fr.name] || (acc[fr.name] = {hits:0,trials:0,baseSum:0});
+        a.trials++;
+        if (_formulaHitForField(fr, target)) a.hits++;
+        var b = _formulaBaselineForField(fr.field, fr.preds.length);
+        a.baseSum += (b && typeof b.baseP === "number") ? b.baseP : 0;
+        a.typeLabel = b ? b.typeLabel : "-";
+      }
+    }
+    return {acc:acc, draws:usable};
+  }
+
+  function renderBacktest(res){
+    var list = Object.keys(res.acc).map(function(name){
+      var a = res.acc[name];
+      var hit = a.trials ? a.hits/a.trials*100 : 0, base = a.trials ? a.baseSum/a.trials : 0;
+      return {name:name, hits:a.hits, trials:a.trials, hit:hit, base:base, edge:hit-base, typeLabel:a.typeLabel};
+    }).filter(function(r){ return r.trials > 0; });
+    list.sort(function(x,y){ return y.edge - x.edge; });
+
+    var pos = list.filter(function(r){ return r.edge > 0; }).length;
+    var half = Math.round(list.length/2);
+
+    var h = '<div class="kpis" style="margin:16px 0">'
+      + '<div class="card kpi"><div class="k">สูตรที่ทดสอบ</div><div class="v">' + list.length + '</div><div class="s">ใช้ผลจริง ' + res.draws + ' งวด</div></div>'
+      + '<div class="card kpi"><div class="k">Edge เป็นบวก</div><div class="v pos">' + pos + '</div><div class="s">ถ้าไม่มีสูตรไหนมีฝีมือ ก็ควรได้ราว ' + half + '</div></div>'
+      + '<div class="card kpi"><div class="k">Edge เป็นลบ</div><div class="v neg">' + (list.length-pos) + '</div><div class="s">แพ้เส้นฐานของการสุ่ม</div></div>'
+      + '</div>';
+
+    h += '<div class="scroll"><table><thead><tr><th>สูตร</th><th>ประเภท</th>'
+       + '<th class="num">งวด</th><th class="num">ถูก</th><th class="num">อัตราถูก</th>'
+       + '<th class="num">เส้นฐาน</th><th class="num">Edge</th></tr></thead><tbody>';
+    list.forEach(function(r){
+      var cls = r.edge > .001 ? "pos" : (r.edge < -.001 ? "neg" : "zero");
+      h += '<tr><td>' + esc(r.name) + '</td>'
+         + '<td style="color:var(--text3)">' + esc(r.typeLabel||"-") + '</td>'
+         + '<td class="num">' + r.trials + '</td><td class="num">' + r.hits + '</td>'
+         + '<td class="num">' + r.hit.toFixed(2) + '%</td>'
+         + '<td class="num" style="color:var(--text3)">' + r.base.toFixed(2) + '%</td>'
+         + '<td class="num ' + cls + '">' + (r.edge>0?"+":"") + r.edge.toFixed(2) + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+    document.getElementById("bt-out").innerHTML = h;
+  }
+
+  function runBacktest(){
+    if (busy || !rows.length) return;
+    busy = true;
+    var st = document.getElementById("bt-status");
+    st.textContent = "กำลังคำนวณ " + N + " งวด…";
+    document.querySelectorAll("[data-n]").forEach(function(b){ b.disabled = true; });
+    setTimeout(function(){
+      var t0 = performance.now();
+      renderBacktest(backtest(N));
+      st.textContent = "เสร็จใน " + Math.round(performance.now()-t0) + " ms";
+      document.querySelectorAll("[data-n]").forEach(function(b){ b.disabled = false; });
+      busy = false;
+    }, 20);
+  }
+
+  /* ── nav ─────────────────────────────────────────────────── */
+  var built = {};
+  function show(v){
+    document.querySelectorAll(".nav-item").forEach(function(x){ x.classList.toggle("active", x.getAttribute("data-v") === v); });
+    document.querySelectorAll(".view").forEach(function(x){ x.classList.remove("on"); });
+    document.getElementById("v-" + v).classList.add("on");
+    window.scrollTo(0,0);
+    if (built[v]) return;
+    built[v] = true;
+    if (v === "frequency"){ renderFreqChips(); renderFreq(); }
+    if (v === "formula") renderFormulas();
+    if (v === "history") renderHistory();
+    if (v === "backtest") runBacktest();
+  }
+  document.querySelectorAll(".nav-item").forEach(function(b){
+    b.addEventListener("click", function(){ show(b.getAttribute("data-v")); });
+  });
+  document.querySelectorAll("[data-go]").forEach(function(b){
+    b.addEventListener("click", function(){ show(b.getAttribute("data-go")); });
+  });
+  document.querySelectorAll("[data-n]").forEach(function(b){
+    b.addEventListener("click", function(){
+      document.querySelectorAll("[data-n]").forEach(function(x){ x.classList.remove("on"); });
+      b.classList.add("on"); N = +b.getAttribute("data-n"); runBacktest();
+    });
+  });
+
+  fetch("draws.csv").then(function(r){ return r.text(); }).then(function(t){
+    rows = parseCSV(t);
+    renderDashboard();
+  }).catch(function(e){
+    document.getElementById("status").textContent = "โหลดข้อมูลไม่สำเร็จ: " + e.message;
+  });
+})();
+</script>
+</body>
+</html>

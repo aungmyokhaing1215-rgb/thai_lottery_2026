@@ -7,6 +7,7 @@ from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from ui.main_window import MainWindow
@@ -86,6 +87,17 @@ class UiWorkerTests(unittest.TestCase):
         )
         self.assertEqual(window.year_filter.itemData(1), 2024)
         self.assertEqual(window.table.item(0, 2).text(), "007")
+        self.assertEqual(window.table.item(0, 1).text(), "000007")
+        for column in (1, 2):
+            self.assertTrue(
+                bool(
+                    window.table.item(0, column).textAlignment()
+                    & Qt.AlignmentFlag.AlignRight
+                )
+            )
+        self.assertTrue(window.table.isSortingEnabled())
+        self.assertTrue(window.table.alternatingRowColors())
+        self.assertTrue(window.table.showGrid())
         window.close()
 
     def test_import_worker_scans_parses_and_upserts_offline(self):

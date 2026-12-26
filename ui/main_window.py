@@ -30,6 +30,14 @@ from PySide6.QtWidgets import (
 from db.repository import LotteryRepository
 from services.ml_benchmark import CoverageReport, PeriodDriftRow
 from ui.benchmark_tab import BenchmarkTab
+from ui.table_utils import (
+    begin_table_update,
+    configure_excel_table,
+    copy_table_to_clipboard,
+    end_table_update,
+    install_copy_shortcut,
+    make_item,
+)
 from ui.workers import BenchmarkWorker, ConnectionTestWorker, ImportWorker
 
 
@@ -194,19 +202,23 @@ class MainWindow(QMainWindow):
             ["Draw Date", "First Prize (6D)", "3UP", "Source"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(True)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.horizontalHeader().setSectionResizeMode(
-            0, self.table.horizontalHeader().ResizeMode.ResizeToContents
+        self.table.verticalHeader().setDefaultSectionSize(30)
+        configure_excel_table(
+            self.table,
+            (135, 175, 115, 360),
         )
-        self.table.horizontalHeader().setSectionResizeMode(
-            1, self.table.horizontalHeader().ResizeMode.ResizeToContents
-        )
-        self.table.horizontalHeader().setSectionResizeMode(
-            2, self.table.horizontalHeader().ResizeMode.ResizeToContents
+        install_copy_shortcut(
+            self.table,
+            lambda: copy_table_to_clipboard(self.table),
         )
         table_layout.addWidget(self.table)
         layout.addWidget(table_card, 1)
@@ -309,6 +321,24 @@ class MainWindow(QMainWindow):
                 color: #fbbf24;
                 font-weight: 700;
                 padding: 8px 11px;
+            }
+            QLabel#watchlistWarning[state="nominal"] {
+                background: #10243a;
+                border: 1px solid #075985;
+                color: #38bdf8;
+            }
+            QLabel#watchlistWarning[state="inconclusive"] {
+                background: #2b2416;
+                border: 1px solid #854d0e;
+                color: #fbbf24;
+            }
+            QScrollArea#watchlistScroll, QScrollArea#diagnosticsScroll {
+                background: transparent;
+                border: none;
+            }
+            QScrollArea#watchlistScroll > QWidget > QWidget,
+            QScrollArea#diagnosticsScroll > QWidget > QWidget {
+                background: transparent;
             }
             QLabel#title { color: #f5f8ff; font-size: 26px; font-weight: 700; }
             QLabel#subtitle, QLabel#muted { color: #97a8c2; }
@@ -443,7 +473,15 @@ class MainWindow(QMainWindow):
                 border: 1px solid #1e293b;
                 border-radius: 8px;
                 gridline-color: #1e293b;
+                selection-color: #f8fafc;
                 selection-background-color: #164e63;
+            }
+            QLabel#diagnosticSummary {
+                color: #b6c7dd;
+                background: #09101d;
+                border: 1px solid #1e293b;
+                border-radius: 7px;
+                padding: 10px 12px;
             }
             QTableWidget#runHistoryTable {
                 selection-color: #f8fafc;
@@ -478,7 +516,8 @@ class MainWindow(QMainWindow):
             }
             QTableWidget::item {
                 border: 0;
-                padding: 8px;
+                border-bottom: 1px solid #16233d;
+                padding: 7px 9px;
             }
             QStatusBar { background: #080e19; color: #94a3b8; }
             """
@@ -616,6 +655,7 @@ class MainWindow(QMainWindow):
             self._append_log(f"Record query failed: {error}")
             return
 
+        sort_state = begin_table_update(self.table)
         self.table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
             values = (
@@ -624,17 +664,31 @@ class MainWindow(QMainWindow):
                 str(row.get("prize_3up", "")),
                 str(row.get("source_ref") or ""),
             )
+            raw_draw_date = row.get("draw_date")
+            date_sort = (
+                raw_draw_date.isoformat()
+                if hasattr(raw_draw_date, "isoformat")
+                else str(raw_draw_date or "")
+            )
+            first_prize = values[1]
+            three_up = values[2]
+            sort_values = (
+                date_sort,
+                int(first_prize) if first_prize.isdigit() else -1,
+                int(three_up) if three_up.isdigit() else -1,
+                values[3].casefold(),
+            )
             for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if column in (0, 1, 2):
-                    item.setFont(QFont("Consolas", 10))
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignCenter
-                        if column == 2
-                        else Qt.AlignmentFlag.AlignVCenter
-                        | Qt.AlignmentFlag.AlignLeft
-                    )
+                numeric = column in (1, 2)
+                item = make_item(
+                    value,
+                    sort_value=sort_values[column],
+                    numeric=numeric,
+                    monospace=column in (0, 1, 2),
+                    font_size=10,
+                )
                 self.table.setItem(row_index, column, item)
+        end_table_update(self.table, sort_state)
         self.statusBar().showMessage(f"Showing {len(rows)} matching records")
 
     def start_benchmark(self, min_history: int, rolling_window: int) -> None:

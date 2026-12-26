@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="th" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepSeek Live — ห้องควบคุม · Lottery Intel</title>
+<meta name="description" content="สถานะล่าสุดของ LLM GOD V10 และผลการอภิปราย AI Council ในธีม Ledger">
+<script>(function(){try{var p=localStorage.getItem('lottery_theme')||'light';var d=p==='dark'||(p==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';}catch(e){document.documentElement.dataset.theme='light';}})();</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="live.css?v=fortune-20261225">
+</head>
+<body>
+<a class="skip-link" href="#current">ข้ามไปยังสถานะปัจจุบัน</a>
+
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4z"/><path d="M5 17a3 3 0 0 1 3-3h11"/><path d="M9 8h6M9 11h4"/></svg>
+      </span>
+      <div class="brand-text">
+        <p class="eyebrow">LLM GOD V10 · CONTROL ROOM</p>
+        <h1>DeepSeek Live</h1>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="control" role="group" aria-label="การเชื่อมต่อ">
+        <span class="control-label">การเชื่อมต่อ</span>
+        <span id="connection" class="badge" role="status" aria-live="polite" data-state="pending">—</span>
+      </div>
+      <label class="control" for="date">
+        <span class="control-label">งวดวันที่</span>
+        <input id="date" class="input" type="date">
+      </label>
+      <button id="theme-toggle" class="btn theme-toggle" type="button" aria-label="เปลี่ยนเป็นธีมมืด" aria-pressed="false">
+        <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        <span id="theme-toggle-label">ธีมสว่าง</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="main" id="main-content">
+
+    <section class="panel hero" aria-labelledby="current">
+      <div class="hero-top">
+        <span class="eyebrow">ห้องควบคุมรอบปัจจุบัน</span>
+        <span class="latest">
+          <span class="control-label">อัปเดตล่าสุด</span>
+          <span id="latest" class="chip">—</span>
+        </span>
+      </div>
+      <div class="hero-meta">
+        <span class="meta-item"><span class="control-label">โมเดล</span><strong id="model" class="meta-value">—</strong></span>
+        <span class="meta-item"><span class="control-label">สถานะ</span><strong id="status" class="meta-value">—</strong></span>
+      </div>
+      <h2 id="current">ยังไม่มีข้อมูล</h2>
+      <p id="description">เลือกวันที่เพื่อดูความคืบหน้าของรอบการทำงาน</p>
+    </section>
+
+    <section class="panel" aria-labelledby="stages-title">
+      <div class="section-head">
+        <div class="section-head-main">
+          <span class="eyebrow">PIPELINE</span>
+          <h2 id="stages-title">ขั้นตอนการทำงาน</h2>
+        </div>
+        <span class="section-hint">analyse · propose · critique · select</span>
+      </div>
+      <div id="stages" class="stages" aria-live="polite"></div>
+    </section>
+
+    <section id="live-feed" class="panel" aria-labelledby="live-feed-title">
+      <div class="section-head">
+        <div class="section-head-main">
+          <span class="eyebrow">LIVE FEED</span>
+          <h2 id="live-feed-title">AI Council · AI Debate</h2>
+        </div>
+        <span class="section-hint">อัปเดตอัตโนมัติทุก 2 วินาที · 20 บทบาท · 10 รอบ</span>
+      </div>
+      <div class="live-feed-intro">
+        <p>4 ขั้นตอนด้านบนใช้ทำนายรายงวด ส่วนการอภิปราย 20 บทบาท 10 รอบเริ่มเมื่อสั่งวิจัย OMEGA แบบออนไลน์เท่านั้น</p>
+        <p>ผลโหวตนี้ประเมินว่าโมเดลทำได้ดีกว่าการสุ่มหรือไม่ ใช้ข้อมูลจำลองและโมเดลเดียวกันทุกบทบาท ไม่มีผลต่อเลขทำนาย</p>
+      </div>
+      <div id="debate-body" class="debate-body"></div>
+    </section>
+
+    <section id="super-swarm" class="panel" aria-labelledby="super-swarm-title">
+      <div class="section-head">
+        <div class="section-head-main">
+          <span class="eyebrow">SUPER SWARM · 10 ทีม · 20 บทบาท</span>
+          <h2 id="super-swarm-title">Super Swarm</h2>
+        </div>
+        <div class="ss-head-meta">
+          <span id="sw-prior" class="badge" hidden>กำลังดูผลรอบก่อน</span>
+          <span class="section-hint">10 ทีม · 20 บทบาท · อัปเดตอัตโนมัติทุก 2 วินาที</span>
+        </div>
+      </div>
+      <div id="super-swarm-body" class="ss-body" aria-live="polite">
+        <p class="ss-empty" id="ss-empty">ยังไม่มีข้อมูล Super Swarm</p>
+        <p class="ss-error" id="sw-error" hidden>เชื่อมต่อ Super Swarm ไม่ได้</p>
+        <div id="sw-selection" class="ss-selection" hidden></div>
+        <div id="sw-teams" class="ss-teams" hidden></div>
+        <div id="sw-debate" class="ss-debate" hidden></div>
+        <ul id="sw-tests" class="ss-tests" hidden></ul>
+      </div>
+      <section id="sw-results" class="ss-results" aria-labelledby="sw-results-title" hidden>
+        <div class="section-head">
+          <div class="section-head-main">
+            <span class="eyebrow">RESULTS</span>
+            <h3 id="sw-results-title">ผลหลังงวดเทียบชุดสุ่ม</h3>
+          </div>
+        </div>
+        <div id="sw-results-body" class="ss-results-body"></div>
+      </section>
+    </section>
+
+    <section id="fortune" class="panel" aria-labelledby="fortune-title">
+      <div class="section-head">
+        <div class="section-head-main">
+          <span class="eyebrow">คำทำนายหมอดู · FORTUNE READING</span>
+          <h2 id="fortune-title">คำทำนายหมอดู</h2>
+        </div>
+        <div class="ft-head-meta">
+          <span id="fortune-mode" class="badge">มุมหมอดู</span>
+          <!-- toggle convention: the button label names the view a click switches TO (story = มุมนักสถิติ, stat = มุมหมอดู); aria-pressed="true" means the statistician view is active. -->
+          <button id="fortune-toggle" class="btn" type="button" aria-pressed="false" aria-label="สลับมุมมองหมอดู/นักสถิติ">มุมนักสถิติ</button>
+        </div>
+      </div>
+      <p id="fortune-reading" class="ft-reading" aria-live="polite"></p>
+      <p id="fortune-note" class="ft-note">ชุดเลขเดียวกันทั้งสองมุมมอง — ต่างกันแค่คำเล่า โอกาสเท่าเดิม</p>
+      <p id="fortune-evidence" class="ft-evidence">หลักฐานติดเสมอ: 5 ชุด = 5/1,000,000 ต่องวด · 1 ชุด = 1/1,000,000</p>
+      <p id="fortune-empty" class="ft-empty">ยังไม่มีคำทำนายให้หมอดูอ่าน</p>
+      <div id="fortune-tickets" class="ft-tickets" hidden></div>
+      <div id="fortune-ticket-detail" class="ft-detail" hidden></div>
+    </section>
+
+    <div class="split">
+      <section class="panel" aria-labelledby="events-title">
+        <div class="section-head">
+          <div class="section-head-main">
+            <span class="eyebrow">TIMELINE</span>
+            <h2 id="events-title">เหตุการณ์</h2>
+          </div>
+        </div>
+        <div id="events" class="events" aria-live="polite"></div>
+      </section>
+
+      <section id="omega" class="panel" aria-labelledby="omega-title">
+        <div class="section-head">
+          <div class="section-head-main">
+            <span class="eyebrow">OMEGA</span>
+            <h2 id="omega-title">ผลวิจัย OMEGA</h2>
+          </div>
+        </div>
+
+        <div class="omega-group">
+          <h3>Council</h3>
+          <dl class="omega-metrics">
+            <div><dt>บทบาท</dt><dd data-omega="council.roles">—</dd></div>
+            <div><dt>รอบ</dt><dd data-omega="council.rounds">—</dd></div>
+            <div><dt>การเรียก</dt><dd data-omega="council.calls">—</dd></div>
+            <div><dt>โทเค็น</dt><dd data-omega="council.tokens">—</dd></div>
+            <div><dt>เสร็จสิ้น</dt><dd data-omega="council.completed">—</dd></div>
+          </dl>
+        </div>
+
+        <div class="omega-group">
+          <h3>Dream</h3>
+          <dl class="omega-metrics">
+            <div><dt>สถานการณ์จำลอง</dt><dd data-omega="dream.worlds">—</dd></div>
+          </dl>
+        </div>
+
+        <div class="omega-group">
+          <h3>Lab</h3>
+          <dl class="omega-metrics">
+            <div><dt>สมมติฐาน</dt><dd data-omega="lab.tested">—</dd></div>
+          </dl>
+        </div>
+      </section>
+    </div>
+
+  </main>
+
+  <footer class="footer">
+    <span>LIVE TELEMETRY</span>
+    <span aria-hidden="true">·</span>
+    <span>ข้อมูลจะอัปเดตอัตโนมัติ</span>
+  </footer>
+</div>
+
+<script src="live.js?v=fortune-20261225"></script>
+</body>
+</html>
