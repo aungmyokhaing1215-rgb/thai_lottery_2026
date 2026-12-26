@@ -16,11 +16,29 @@ import numpy as np
 from sklearn.linear_model import SGDClassifier
 
 from db.repository import LotteryRepository
+from models import (
+    CATBOOST_AVAILABLE,
+    CatBoostDigitRanker,
+    RandomForestDigitRanker,
+    XGBoostDigitRanker,
+)
 
 
 TOP_K_VALUES = (10, 25, 50, 100)
 CODE_COUNT = 1000
-MODEL_NAMES = ("uniform_random", "heuristic", "statistical_ml", "logistic_ml")
+EXTRA_MODEL_NAMES = ("random_forest", "xgboost", "catboost")
+MODEL_NAMES = (
+    "uniform_random",
+    "heuristic",
+    "statistical_ml",
+    "logistic_ml",
+    *EXTRA_MODEL_NAMES,
+)
+DIGIT_RANKER_FACTORIES = {
+    "random_forest": RandomForestDigitRanker,
+    "xgboost": XGBoostDigitRanker,
+    "catboost": CatBoostDigitRanker,
+}
 MIN_SUBPERIOD_OBSERVATIONS = 10
 PARTIAL_MATCH_THRESHOLD = 2
 UNIFORM_POSITIONAL_MATCH2_PROBABILITY = 0.028
@@ -103,6 +121,9 @@ class NextDrawWatchlist:
     heuristic: Tuple[WatchlistCandidate, ...]
     statistical_ml: Tuple[WatchlistCandidate, ...]
     logistic_ml: Tuple[WatchlistCandidate, ...] = ()
+    random_forest: Tuple[WatchlistCandidate, ...] = ()
+    xgboost: Tuple[WatchlistCandidate, ...] = ()
+    catboost: Tuple[WatchlistCandidate, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -642,6 +663,81 @@ def _train_online_logistic(
     return state, model
 
 
+def _new_extra_rankers(
+    retrain_interval: Optional[int] = None,
+) -> Dict[str, object]:
+    if retrain_interval is None:
+        return {
+            name: factory()
+            for name, factory in DIGIT_RANKER_FACTORIES.items()
+        }
+    return {
+        name: factory(retrain_interval=retrain_interval)
+        for name, factory in DIGIT_RANKER_FACTORIES.items()
+    }
+
+
+def _train_digit_rankers(
+    records: Sequence[RecordValue],
+    rolling_window: int,
+    final_only: bool = False,
+) -> Tuple[_History, _OnlineLogisticRanker, Dict[str, object]]:
+    state = _History()
+    logistic_model = _OnlineLogisticRanker()
+    extra_rankers = _new_extra_rankers(
+        retrain_interval=len(records) + 1 if final_only else None
+    )
+    for draw_date, code in records:
+        if state.total:
+            features = _build_logistic_features(state, draw_date)
+            logistic_model.update(features, code)
+            for ranker in extra_rankers.values():
+                ranker.update(features, code)
+        state.add((draw_date, code), rolling_window)
+    return state, logistic_model, extra_rankers
+
+
+def _precompute_extra_ranker_scores(
+    records: Sequence[RecordValue],
+    min_history: int,
+    rolling_window: int,
+) -> Dict[str, List[List[float]]]:
+    state = _History()
+    samples: List[Tuple[np.ndarray, int]] = []
+    for draw_date, code in records:
+        if state.total:
+            samples.append((_build_logistic_features(state, draw_date), code))
+        state.add((draw_date, code), rolling_window)
+    first_test_sample = min_history - 1
+    scores_by_ranker: Dict[str, List[List[float]]] = {}
+    for name, factory in DIGIT_RANKER_FACTORIES.items():
+        ranker = factory()
+        interval = ranker.retrain_interval
+        for features, code in samples[:first_test_sample]:
+            ranker.update(features, code)
+        ranker.flush()
+        target_scores: List[List[float]] = []
+        block_start = first_test_sample
+        while block_start < len(samples):
+            block_end = min(block_start + interval, len(samples))
+            block = samples[block_start:block_end]
+            target_scores.extend(
+                ranker.decision_scores_batch(
+                    [features for features, _ in block]
+                )
+            )
+            for features, code in block:
+                ranker.update(features, code)
+            ranker.flush()
+            block_start = block_end
+        scores_by_ranker[name] = target_scores
+    return scores_by_ranker
+
+
+def _code_score_dict(scores: Sequence[float]) -> Dict[str, float]:
+    return {f"{code:03d}": score for code, score in enumerate(scores)}
+
+
 def score_3up_candidates(
     history: Iterable[Mapping[str, object]],
     target_date: date,
@@ -747,6 +843,15 @@ def build_next_draw_watchlist(
     latest_draw_date = records[-1][0]
     target_date = next_standard_draw_date(latest_draw_date)
 
+    digit_state, logistic_model, extra_rankers = _train_digit_rankers(
+        records,
+        rolling_window,
+        final_only=True,
+    )
+    logistic_model.flush()
+    for ranker in extra_rankers.values():
+        ranker.flush()
+    digit_features = _build_logistic_features(digit_state, target_date)
     score_sets = {
         "heuristic": score_3up_candidates(
             history_rows,
@@ -758,12 +863,14 @@ def build_next_draw_watchlist(
             target_date,
             rolling_window=rolling_window,
         ),
-        "logistic_ml": score_logistic_ml_candidates(
-            history_rows,
-            target_date,
-            rolling_window=rolling_window,
+        "logistic_ml": _code_score_dict(
+            logistic_model.decision_scores(digit_features)
         ),
     }
+    for ranker_name, ranker in extra_rankers.items():
+        score_sets[ranker_name] = _code_score_dict(
+            ranker.decision_scores(digit_features)
+        )
     recent_records = records[-rolling_window:]
     rolling_counts: Counter = Counter(code for _, code in recent_records)
     last_seen: Dict[int, int] = {}
@@ -803,11 +910,32 @@ def build_next_draw_watchlist(
                     "Smoothed prior-only lag-1 transition and positional "
                     "digit-class score."
                 )
-            else:
+            elif ranker_name == "logistic_ml":
                 reason = (
                     "Online L2-regularized multinomial logistic regression "
                     "over prior-only global, rolling and transition digit "
                     "distributions."
+                )
+            elif ranker_name == "random_forest":
+                reason = (
+                    "Random Forest digit-position model over prior-only "
+                    "global, rolling, transition and calendar features."
+                )
+            elif ranker_name == "xgboost":
+                reason = (
+                    "XGBoost gradient-boosting digit-position model over "
+                    "prior-only global, rolling, transition and calendar "
+                    "features."
+                )
+            else:
+                backend = (
+                    "CatBoost"
+                    if CATBOOST_AVAILABLE
+                    else "CatBoost (HistGradientBoosting fallback)"
+                )
+                reason = (
+                    f"{backend} digit-position model over prior-only global, "
+                    "rolling, transition and calendar features."
                 )
             candidates.append(
                 WatchlistCandidate(
@@ -832,6 +960,9 @@ def build_next_draw_watchlist(
         heuristic=ranked_candidates["heuristic"],
         statistical_ml=ranked_candidates["statistical_ml"],
         logistic_ml=ranked_candidates["logistic_ml"],
+        random_forest=ranked_candidates["random_forest"],
+        xgboost=ranked_candidates["xgboost"],
+        catboost=ranked_candidates["catboost"],
     )
 
 
@@ -861,14 +992,14 @@ def ranker_top_k(
     if not prior_records:
         raise ValueError("At least one draw before target_date is required.")
 
-    state = _History()
-    for record in prior_records:
-        state.add(record, rolling_window)
-    logistic_state, logistic_model = _train_online_logistic(
+    state, logistic_model, extra_rankers = _train_digit_rankers(
         prior_records,
         rolling_window,
+        final_only=True,
     )
-    logistic_features = _build_logistic_features(logistic_state, target_day)
+    for ranker in extra_rankers.values():
+        ranker.flush()
+    logistic_features = _build_logistic_features(state, target_day)
     ranked_scores = {
         "heuristic": _probabilities(_heuristic_log_scores(state, target_day)),
         "statistical_ml": _probabilities(_statistical_log_scores(state)),
@@ -876,6 +1007,10 @@ def ranker_top_k(
             logistic_model.decision_scores(logistic_features)
         ),
     }
+    for name, ranker in extra_rankers.items():
+        ranked_scores[name] = _probabilities(
+            ranker.decision_scores(logistic_features)
+        )
     return {
         name: tuple(
             f"{code:03d}"
@@ -906,6 +1041,11 @@ def walk_forward_benchmark(
 
     state = _History()
     logistic_model = _OnlineLogisticRanker()
+    extra_scores = _precompute_extra_ranker_scores(
+        records,
+        min_history,
+        rolling_window,
+    )
     for record in records[:min_history]:
         if state.total:
             logistic_model.update(
@@ -929,7 +1069,9 @@ def walk_forward_benchmark(
     reciprocal_rank_sum = {name: 0.0 for name in MODEL_NAMES[1:]}
     audit_rows: List[AuditRow] = []
 
-    for target_date, target_code in records[min_history:]:
+    for target_offset, (target_date, target_code) in enumerate(
+        records[min_history:]
+    ):
         logistic_features = _build_logistic_features(state, target_date)
         distributions = {
             "heuristic": _probabilities(
@@ -940,6 +1082,10 @@ def walk_forward_benchmark(
                 logistic_model.decision_scores(logistic_features)
             ),
         }
+        for name, score_sequence in extra_scores.items():
+            distributions[name] = _probabilities(
+                score_sequence[target_offset]
+            )
         ranked_codes: Dict[str, List[int]] = {}
         partial_matches: Dict[str, Tuple[Dict[int, int], Dict[int, int]]] = {}
         for name, probabilities in distributions.items():
@@ -1234,9 +1380,14 @@ def format_report(report: BenchmarkReport) -> str:
                     "inconclusive: within approx. 95% random variance "
                     f"(two-sided p≈{metrics.p_values[k]:.3f})"
                 )
+            elif metrics.z_scores[k] > 0:
+                note = (
+                    "nominal deviation above chance (uncorrected) "
+                    f"(approx. two-sided p≈{metrics.p_values[k]:.3f})"
+                )
             else:
                 note = (
-                    "nominal deviation from chance "
+                    "nominal deviation below chance (no edge) "
                     f"(approx. two-sided p≈{metrics.p_values[k]:.3f})"
                 )
             lines.append(
@@ -1286,16 +1437,29 @@ def format_report(report: BenchmarkReport) -> str:
                 f"{100 * metrics.best_multiset_match_at_k[k]:.2f}%"
             )
 
-    nominal_signal = any(
+    nominal_above = any(
         report.results[name].p_values[k] < 0.05
+        and report.results[name].z_scores[k] > 0
         for name in MODEL_NAMES[1:]
         for k in TOP_K_VALUES
     )
-    if nominal_signal:
+    nominal_below = any(
+        report.results[name].p_values[k] < 0.05
+        and report.results[name].z_scores[k] < 0
+        for name in MODEL_NAMES[1:]
+        for k in TOP_K_VALUES
+    )
+    if nominal_above:
         conclusion = (
-            "Conclusion: at least one result departs nominally from the uniform "
-            "hit-rate expectation; this is exploratory, uncorrected for multiple "
-            "comparisons, and requires independent validation."
+            "Conclusion: at least one ranker shows a nominal uncorrected "
+            "above-chance deviation; this is exploratory, uncorrected for "
+            "multiple comparisons, and requires independent validation."
+        )
+    elif nominal_below:
+        conclusion = (
+            "Conclusion: no ranker shows an above-chance nominal deviation; "
+            "at least one result is nominally below chance (no edge), and no "
+            "useful predictability is supported."
         )
     else:
         conclusion = (

@@ -44,6 +44,7 @@ from services.ml_benchmark import (
     PeriodDriftRow,
     WatchlistCandidate,
 )
+from ui.workers import AnalystWorker
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,31 @@ class BenchmarkTab(QWidget):
         "Pattern",
         "Reason",
     ]
+    WATCHLIST_RANKER_TABS = (
+        ("Heuristic", "heuristic", "heuristic_watchlist_table"),
+        (
+            "Statistical ML",
+            "statistical_ml",
+            "statistical_watchlist_table",
+        ),
+        ("Logistic ML", "logistic_ml", "logistic_watchlist_table"),
+        (
+            "Random Forest",
+            "random_forest",
+            "random_forest_watchlist_table",
+        ),
+        ("XGBoost", "xgboost", "xgboost_watchlist_table"),
+        ("CatBoost", "catboost", "catboost_watchlist_table"),
+    )
+    RANKER_LABELS = {
+        "uniform_random": "Uniform",
+        "heuristic": "Heuristic",
+        "statistical_ml": "Statistical ML",
+        "logistic_ml": "Logistic ML",
+        "random_forest": "Random Forest",
+        "xgboost": "XGBoost",
+        "catboost": "CatBoost",
+    }
     COVERAGE_COLUMNS = [
         "Previous Draw",
         "Next Draw",
@@ -186,6 +212,8 @@ class BenchmarkTab(QWidget):
         self._watchlist: Optional[NextDrawWatchlist] = None
         self._coverage_report: Optional[CoverageReport] = None
         self._drift_rows: Tuple[PeriodDriftRow, ...] = ()
+        self._analyst_worker: Optional[AnalystWorker] = None
+        self._analysis_run_id = 0
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -282,6 +310,7 @@ class BenchmarkTab(QWidget):
         self._build_coverage_view()
         self._build_drift_view()
         self._build_watchlist_view()
+        self._build_analyst_view()
         layout.addWidget(self.views, 1)
 
     def _build_comparison_view(self) -> None:
@@ -303,7 +332,7 @@ class BenchmarkTab(QWidget):
         )
         self._set_column_widths(
             self.comparison_table,
-            (55, 200, 95, 115, 115, 105, 105, 90, 95, 85, 90, 95, 160),
+            (55, 200, 95, 115, 115, 105, 105, 90, 95, 85, 90, 95, 255),
             fixed_columns=(1,),
         )
         for column, title in enumerate(self.COMPARISON_COLUMNS):
@@ -547,44 +576,22 @@ class BenchmarkTab(QWidget):
         card_layout.addLayout(toolbar)
 
         self.watchlist_ranker_views = QTabWidget()
-        self.heuristic_watchlist_table = self._new_table(
-            self.WATCHLIST_COLUMNS,
-            row_count=0,
-            object_name="watchlistTable",
-        )
-        self.statistical_watchlist_table = self._new_table(
-            self.WATCHLIST_COLUMNS,
-            row_count=0,
-            object_name="watchlistTable",
-        )
-        self.logistic_watchlist_table = self._new_table(
-            self.WATCHLIST_COLUMNS,
-            row_count=0,
-            object_name="watchlistTable",
-        )
+        self.watchlist_tables = {}
         widths = (65, 75, 115, 150, 110, 120, 85, 110, 430)
-        for table in (
-            self.heuristic_watchlist_table,
-            self.statistical_watchlist_table,
-            self.logistic_watchlist_table,
-        ):
+        for label, attribute, table_attribute in self.WATCHLIST_RANKER_TABS:
+            table = self._new_table(
+                self.WATCHLIST_COLUMNS,
+                row_count=0,
+                object_name="watchlistTable",
+            )
             self._set_column_widths(
                 table,
                 widths,
                 fixed_columns=(0, 1, 2, 3, 4, 5, 6, 7),
             )
-        self.watchlist_ranker_views.addTab(
-            self.heuristic_watchlist_table,
-            "Heuristic",
-        )
-        self.watchlist_ranker_views.addTab(
-            self.statistical_watchlist_table,
-            "Statistical ML",
-        )
-        self.watchlist_ranker_views.addTab(
-            self.logistic_watchlist_table,
-            "Logistic ML",
-        )
+            self.watchlist_ranker_views.addTab(table, label)
+            setattr(self, table_attribute, table)
+            self.watchlist_tables[attribute] = table
         card_layout.addWidget(self.watchlist_ranker_views, 1)
         page_layout.addWidget(card, 1)
 
@@ -593,11 +600,7 @@ class BenchmarkTab(QWidget):
             QSizePolicy.Policy.Expanding,
         )
         self.watchlist_ranker_views.setMinimumHeight(320)
-        for table in (
-            self.heuristic_watchlist_table,
-            self.statistical_watchlist_table,
-            self.logistic_watchlist_table,
-        ):
+        for table in self.watchlist_tables.values():
             table.setSizePolicy(
                 QSizePolicy.Policy.Expanding,
                 QSizePolicy.Policy.Expanding,
@@ -610,6 +613,103 @@ class BenchmarkTab(QWidget):
             )
         page_layout.setStretchFactor(card, 1)
         self.views.addTab(page, "Next-Draw Watchlist")
+
+    def _build_analyst_view(self) -> None:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        note = QLabel(
+            "Optional local Ollama analyst layer. Sends the benchmark summary "
+            "JSON to your local Ollama service and asks for a Burmese "
+            "explanation. If Ollama is unavailable or no suitable "
+            "Burmese-capable model is installed, a deterministic Burmese "
+            "summary is shown instead. Exploratory analysis only — not a "
+            "prediction or gambling advice."
+        )
+        note.setObjectName("coverageNote")
+        note.setWordWrap(True)
+        page_layout.addWidget(note)
+        toolbar = QHBoxLayout()
+        self.analyze_button = QPushButton("Analyze with Local Ollama")
+        self.analyze_button.setEnabled(False)
+        self.analyze_button.clicked.connect(self._start_analysis)
+        toolbar.addWidget(self.analyze_button)
+        toolbar.addStretch(1)
+        page_layout.addLayout(toolbar)
+        self.analyst_status_label = QLabel(
+            "Run a benchmark, then run the local analyst to generate a "
+            "Burmese summary."
+        )
+        self.analyst_status_label.setObjectName("muted")
+        self.analyst_status_label.setWordWrap(True)
+        page_layout.addWidget(self.analyst_status_label)
+        self.analyst_output = QPlainTextEdit()
+        self.analyst_output.setReadOnly(True)
+        self.analyst_output.setPlaceholderText(
+            "Deterministic Burmese summary and optional Ollama commentary "
+            "will appear here."
+        )
+        page_layout.addWidget(self.analyst_output, 1)
+        self.views.addTab(page, "Analyst (Ollama)")
+
+    def _start_analysis(self) -> None:
+        if self._current_run is None:
+            return
+        if (
+            self._analyst_worker is not None
+            and self._analyst_worker.isRunning()
+        ):
+            return
+        self._analysis_run_id += 1
+        analysis_run_id = self._analysis_run_id
+        self.analyze_button.setEnabled(False)
+        self.analyst_status_label.setText(
+            "Asking local Ollama / preparing deterministic Burmese summary…"
+        )
+        worker = AnalystWorker(self._current_run.report)
+        self._analyst_worker = worker
+
+        def on_completed(result) -> None:
+            if self._analyst_worker is worker:
+                self._analyst_worker = None
+            if analysis_run_id != self._analysis_run_id:
+                return
+            self._display_analyst_result(result)
+            self.analyze_button.setEnabled(self._current_run is not None)
+
+        worker.completed.connect(on_completed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _display_analyst_result(self, result) -> None:
+        self.analyst_output.setPlainText(result.text)
+        if result.source == "ollama" and result.model:
+            status = f"Generated by local Ollama model: {result.model}"
+            if result.warning:
+                status += f" ({result.warning})"
+        else:
+            status = "Deterministic fallback summary (local Ollama not used)."
+            if result.warning:
+                status += f" {result.warning}"
+        self.analyst_status_label.setText(status)
+
+    def _reset_analyst(self) -> None:
+        self._analysis_run_id += 1
+        self.analyze_button.setEnabled(self._current_run is not None)
+        self.analyst_output.clear()
+        if self._current_run is None:
+            self.analyst_status_label.setText(
+                "Run a benchmark, then run the local analyst to generate a "
+                "Burmese summary."
+            )
+        else:
+            self.analyst_status_label.setText(
+                "Run the local analyst to generate a Burmese summary for this run."
+            )
+
+    def background_workers(self) -> List[AnalystWorker]:
+        if self._analyst_worker is not None and self._analyst_worker.isRunning():
+            return [self._analyst_worker]
+        return []
 
     @staticmethod
     def _new_table(
@@ -703,11 +803,7 @@ class BenchmarkTab(QWidget):
         self.run_history_table.insertRow(row)
         metrics_h = report.results["heuristic"]
         metrics_ml = report.results["statistical_ml"]
-        conclusion = (
-            "NOMINAL DEVIATION"
-            if self._has_nominal_deviation(report)
-            else "INCONCLUSIVE"
-        )
+        conclusion = self._conclusion_label(report)
         values = (
             str(len(self._runs)),
             str(params_key[0]),
@@ -858,18 +954,12 @@ class BenchmarkTab(QWidget):
         if self._watchlist is None:
             return
         top_k = int(self.watchlist_top_k.currentData())
-        self._populate_watchlist_table(
-            self.heuristic_watchlist_table,
-            self._watchlist.heuristic[:top_k],
-        )
-        self._populate_watchlist_table(
-            self.statistical_watchlist_table,
-            self._watchlist.statistical_ml[:top_k],
-        )
-        self._populate_watchlist_table(
-            self.logistic_watchlist_table,
-            self._watchlist.logistic_ml[:top_k],
-        )
+        for _, attribute, _ in self.WATCHLIST_RANKER_TABS:
+            candidates = getattr(self._watchlist, attribute, ())
+            self._populate_watchlist_table(
+                self.watchlist_tables[attribute],
+                candidates[:top_k],
+            )
 
     def _populate_watchlist_table(
         self,
@@ -936,11 +1026,8 @@ class BenchmarkTab(QWidget):
                 f"{self._watchlist.tentative_target_date.isoformat()}"
             ),
         ]
-        for name, candidates in (
-            ("Heuristic", self._watchlist.heuristic),
-            ("Statistical ML", self._watchlist.statistical_ml),
-            ("Logistic ML", self._watchlist.logistic_ml),
-        ):
+        for name, attribute, _ in self.WATCHLIST_RANKER_TABS:
+            candidates = getattr(self._watchlist, attribute, ())
             lines.append("")
             lines.append(name)
             lines.append("\t".join(self.WATCHLIST_COLUMNS))
@@ -979,11 +1066,8 @@ class BenchmarkTab(QWidget):
             with Path(filepath).open("w", encoding="utf-8-sig", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=fields)
                 writer.writeheader()
-                for name, candidates in (
-                    ("Heuristic", self._watchlist.heuristic),
-                    ("Statistical ML", self._watchlist.statistical_ml),
-                    ("Logistic ML", self._watchlist.logistic_ml),
-                ):
+                for name, attribute, _ in self.WATCHLIST_RANKER_TABS:
+                    candidates = getattr(self._watchlist, attribute, ())
                     for candidate in candidates[:top_k]:
                         writer.writerow(
                             dict(
@@ -1031,24 +1115,52 @@ class BenchmarkTab(QWidget):
             f"Showing run #{run.run_number} "
             f"(min history {run.params_key[0]}, window {run.params_key[1]})"
         )
+        self._reset_analyst()
 
     @staticmethod
-    def _has_nominal_deviation(report: BenchmarkReport) -> bool:
-        return any(
-            report.results[model_name].p_values[k] < 0.05
-            for model_name in MODEL_NAMES[1:]
-            for k in TOP_K_VALUES
-        )
+    def _nominal_direction(report: BenchmarkReport) -> Optional[str]:
+        has_above = False
+        has_below = False
+        for model_name in MODEL_NAMES[1:]:
+            metrics = report.results[model_name]
+            for k in TOP_K_VALUES:
+                if metrics.p_values[k] < 0.05:
+                    if metrics.z_scores[k] > 0:
+                        has_above = True
+                    else:
+                        has_below = True
+        if has_above:
+            return "above"
+        if has_below:
+            return "below"
+        return None
+
+    @classmethod
+    def _has_nominal_deviation(cls, report: BenchmarkReport) -> bool:
+        return cls._nominal_direction(report) is not None
+
+    @classmethod
+    def _conclusion_label(cls, report: BenchmarkReport) -> str:
+        direction = cls._nominal_direction(report)
+        if direction == "above":
+            return "NOMINAL ABOVE"
+        if direction == "below":
+            return "NOMINAL BELOW"
+        return "INCONCLUSIVE"
 
     def _set_conclusion(self, report: BenchmarkReport) -> None:
-        nominal = self._has_nominal_deviation(report)
-        self.conclusion_kpi.value_label.setText(
-            "NOMINAL DEVIATION" if nominal else "INCONCLUSIVE"
-        )
-        self.conclusion_kpi.value_label.setProperty(
-            "state",
-            "nominal" if nominal else "inconclusive",
-        )
+        direction = self._nominal_direction(report)
+        if direction == "above":
+            text = "NOMINAL ABOVE CHANCE"
+            state = "nominal"
+        elif direction == "below":
+            text = "NOMINAL BELOW CHANCE"
+            state = "inconclusive"
+        else:
+            text = "INCONCLUSIVE"
+            state = "inconclusive"
+        self.conclusion_kpi.value_label.setText(text)
+        self.conclusion_kpi.value_label.setProperty("state", state)
         self.conclusion_kpi.value_label.style().unpolish(
             self.conclusion_kpi.value_label
         )
@@ -1057,12 +1169,14 @@ class BenchmarkTab(QWidget):
         )
 
     def _render_comparison(self, report: BenchmarkReport) -> None:
+        mrr_parts = " · ".join(
+            f"{self.RANKER_LABELS.get(name, name)} "
+            f"{report.results[name].mrr:.4f}"
+            for name in MODEL_NAMES[1:]
+        )
         self.comparison_mrr_label.setText(
             "MRR (higher is better; uniform baseline ≈ "
-            f"{report.results['uniform_random'].mrr:.4f}): Heuristic "
-            f"{report.results['heuristic'].mrr:.4f} · Statistical ML "
-            f"{report.results['statistical_ml'].mrr:.4f} · Logistic ML "
-            f"{report.results['logistic_ml'].mrr:.4f}. "
+            f"{report.results['uniform_random'].mrr:.4f}): {mrr_parts}. "
             "Descriptive baseline comparison only — not a prediction claim."
         )
         row = 0
@@ -1075,7 +1189,10 @@ class BenchmarkTab(QWidget):
                 if model_name == "uniform_random":
                     status = "UNIFORM REFERENCE"
                 elif metrics.p_values[k] < 0.05:
-                    status = "NOMINAL DEVIATION"
+                    if metrics.z_scores[k] > 0:
+                        status = "NOMINAL ABOVE CHANCE (uncorrected)"
+                    else:
+                        status = "NOMINAL BELOW CHANCE (no edge)"
                 else:
                     status = "INCONCLUSIVE"
                 values = (
@@ -1107,6 +1224,16 @@ class BenchmarkTab(QWidget):
                         item.setToolTip(
                             "Above the uniform reference in this historical sample "
                             "only; this does not imply predictive power."
+                        )
+                    if (
+                        column == 12
+                        and model_name != "uniform_random"
+                        and metrics.p_values[k] < 0.05
+                    ):
+                        item.setToolTip(
+                            "Uncorrected nominal p<0.05; exploratory, not "
+                            "adjusted for multiple comparisons and not a "
+                            "prediction claim."
                         )
                     self.comparison_table.setItem(row, column, item)
                 row += 1
@@ -1313,6 +1440,7 @@ class BenchmarkTab(QWidget):
         self.export_audit_button.setEnabled(False)
         self.status_label.setText("No benchmark run yet")
         self.clear_analysis()
+        self._reset_analyst()
 
     def show_error(self, message: str) -> None:
         self.status_label.setText(f"Benchmark failed: {message}")

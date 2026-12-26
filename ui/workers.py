@@ -8,6 +8,7 @@ from PySide6.QtCore import QThread, Signal
 from db.repository import LotteryRepository
 from services.archive_extractor import extract_archive
 from services.ml_benchmark import (
+    BenchmarkReport,
     CoverageReport,
     NextDrawWatchlist,
     PeriodDriftRow,
@@ -16,6 +17,11 @@ from services.ml_benchmark import (
     scan_draw_coverage,
     subperiod_drift_check,
     walk_forward_benchmark,
+)
+from services.ollama_analyst import (
+    AnalystResult,
+    deterministic_analysis,
+    generate_analysis,
 )
 
 
@@ -204,3 +210,36 @@ class BenchmarkWorker(QThread):
             if not self._cancel_requested.is_set():
                 self.error.emit(str(error))
                 self.error_for_run.emit(self.run_id, str(error))
+
+
+class AnalystWorker(QThread):
+    completed = Signal(object)
+
+    def __init__(
+        self,
+        report: BenchmarkReport,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+        timeout: float = 60.0,
+    ) -> None:
+        super().__init__()
+        self.report = report
+        self.model = model
+        self.base_url = base_url
+        self.timeout = timeout
+
+    def run(self) -> None:
+        try:
+            result = generate_analysis(
+                self.report,
+                model=self.model,
+                base_url=self.base_url,
+                timeout=self.timeout,
+            )
+        except Exception as error:
+            result = AnalystResult(
+                text=deterministic_analysis(self.report),
+                source="fallback",
+                warning=f"Analyst error: {error}",
+            )
+        self.completed.emit(result)

@@ -2,6 +2,7 @@ import csv
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -23,7 +24,7 @@ from services.ml_benchmark import (
 )
 from ui.benchmark_tab import BenchmarkTab
 from ui.main_window import MainWindow
-from ui.workers import BenchmarkWorker
+from ui.workers import AnalystWorker, BenchmarkWorker
 
 
 APPLICATION = QApplication.instance() or QApplication([])
@@ -52,8 +53,9 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertEqual(window.tabs.count(), 2)
         self.assertEqual(window.tabs.tabText(0), "Import && Data")
         self.assertEqual(window.tabs.tabText(1), "Walk-Forward Benchmark")
-        self.assertEqual(window.benchmark_tab.views.count(), 7)
+        self.assertEqual(window.benchmark_tab.views.count(), 8)
         self.assertEqual(window.benchmark_tab.views.tabText(4), "Coverage && Gaps")
+        self.assertEqual(window.benchmark_tab.views.tabText(7), "Analyst (Ollama)")
         self.assertEqual(window.table.columnCount(), 4)
         window.close()
 
@@ -214,18 +216,33 @@ class BenchmarkUiTests(unittest.TestCase):
         self.assertEqual(tab.heuristic_watchlist_table.rowCount(), 10)
         self.assertEqual(tab.statistical_watchlist_table.rowCount(), 10)
         self.assertEqual(tab.logistic_watchlist_table.rowCount(), 10)
-        self.assertEqual(tab.watchlist_ranker_views.count(), 3)
+        self.assertEqual(tab.random_forest_watchlist_table.rowCount(), 10)
+        self.assertEqual(tab.xgboost_watchlist_table.rowCount(), 10)
+        self.assertEqual(tab.catboost_watchlist_table.rowCount(), 10)
+        self.assertEqual(tab.watchlist_ranker_views.count(), 6)
         self.assertEqual(tab.watchlist_ranker_views.tabText(2), "Logistic ML")
+        self.assertEqual(tab.watchlist_ranker_views.tabText(3), "Random Forest")
+        self.assertEqual(tab.watchlist_ranker_views.tabText(4), "XGBoost")
+        self.assertEqual(tab.watchlist_ranker_views.tabText(5), "CatBoost")
         tab.watchlist_top_k.setCurrentIndex(tab.watchlist_top_k.findData(25))
-        self.assertEqual(tab.heuristic_watchlist_table.rowCount(), 25)
-        self.assertEqual(tab.statistical_watchlist_table.rowCount(), 25)
-        self.assertEqual(tab.logistic_watchlist_table.rowCount(), 25)
+        for table in (
+            tab.heuristic_watchlist_table,
+            tab.statistical_watchlist_table,
+            tab.logistic_watchlist_table,
+            tab.random_forest_watchlist_table,
+            tab.xgboost_watchlist_table,
+            tab.catboost_watchlist_table,
+        ):
+            self.assertEqual(table.rowCount(), 25)
 
         tab.copy_watchlist()
         clipboard_text = QApplication.clipboard().text()
         self.assertIn("Historical heuristic only", clipboard_text)
         self.assertIn("Statistical ML", clipboard_text)
         self.assertIn("Logistic ML", clipboard_text)
+        self.assertIn("Random Forest", clipboard_text)
+        self.assertIn("XGBoost", clipboard_text)
+        self.assertIn("CatBoost", clipboard_text)
         self.assertIn("3UP", clipboard_text)
         self.assertIn("Ranker Probability", clipboard_text)
         self.assertIn("uncalibrated", clipboard_text.lower())
@@ -239,10 +256,17 @@ class BenchmarkUiTests(unittest.TestCase):
                 tab.export_watchlist_csv()
             with export_path.open(encoding="utf-8-sig", newline="") as stream:
                 exported = list(csv.DictReader(stream))
-        self.assertEqual(len(exported), 75)
+        self.assertEqual(len(exported), 150)
         self.assertEqual(
             {row["Ranker"] for row in exported},
-            {"Heuristic", "Statistical ML", "Logistic ML"},
+            {
+                "Heuristic",
+                "Statistical ML",
+                "Logistic ML",
+                "Random Forest",
+                "XGBoost",
+                "CatBoost",
+            },
         )
         self.assertIn("Rolling Freq", exported[0])
         self.assertIn("Ranker Probability", exported[0])
@@ -440,7 +464,7 @@ class BenchmarkUiTests(unittest.TestCase):
             benchmark_tab.views.tabText(6),
             "Next-Draw Watchlist",
         )
-        self.assertEqual(benchmark_tab.watchlist_ranker_views.count(), 3)
+        self.assertEqual(benchmark_tab.watchlist_ranker_views.count(), 6)
         self.assertGreaterEqual(
             benchmark_tab.watchlist_ranker_views.minimumHeight(),
             260,
@@ -458,11 +482,17 @@ class BenchmarkUiTests(unittest.TestCase):
             benchmark_tab.heuristic_watchlist_table,
             benchmark_tab.statistical_watchlist_table,
             benchmark_tab.logistic_watchlist_table,
+            benchmark_tab.random_forest_watchlist_table,
+            benchmark_tab.xgboost_watchlist_table,
+            benchmark_tab.catboost_watchlist_table,
         )
         expected_codes = (
             watchlist.heuristic[0].code,
             watchlist.statistical_ml[0].code,
             watchlist.logistic_ml[0].code,
+            watchlist.random_forest[0].code,
+            watchlist.xgboost[0].code,
+            watchlist.catboost[0].code,
         )
         for table, expected_code in zip(tables, expected_codes):
             self.assertGreaterEqual(table.minimumHeight(), 260)
@@ -730,6 +760,195 @@ class BenchmarkUiTests(unittest.TestCase):
 
         tab.clear_history()
         self.assertIn("Run a benchmark", tab.partial_match_summary.text())
+        tab.close()
+
+    def test_nominal_status_distinguishes_above_and_below_chance(self):
+        tab = BenchmarkTab()
+        repository = BenchmarkRepository()
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        headers = [
+            tab.comparison_table.horizontalHeaderItem(index).text()
+            for index in range(tab.comparison_table.columnCount())
+        ]
+        ranker_col = headers.index("Ranker")
+        k_col = headers.index("K")
+        status_col = headers.index("Status")
+
+        neutral_results = {
+            name: replace(
+                metrics,
+                z_scores={k: 0.0 for k in metrics.z_scores},
+                p_values={k: 1.0 for k in metrics.p_values},
+            )
+            for name, metrics in report.results.items()
+        }
+        base_report = replace(report, results=neutral_results)
+        below_metrics = replace(
+            base_report.results["logistic_ml"],
+            z_scores={
+                **base_report.results["logistic_ml"].z_scores,
+                50: -2.2,
+            },
+            p_values={
+                **base_report.results["logistic_ml"].p_values,
+                50: 0.028,
+            },
+        )
+        below_report = replace(
+            base_report,
+            results={
+                **base_report.results,
+                "logistic_ml": below_metrics,
+            },
+        )
+        tab.display_report(
+            below_report,
+            format_report(below_report),
+            (10, 10),
+        )
+
+        self.assertEqual(
+            tab.conclusion_kpi.value_label.text(),
+            "NOMINAL BELOW CHANCE",
+        )
+        below_status = None
+        for row in range(tab.comparison_table.rowCount()):
+            if (
+                tab.comparison_table.item(row, ranker_col).text()
+                == "logistic_ml"
+                and tab.comparison_table.item(row, k_col).text() == "50"
+            ):
+                below_status = tab.comparison_table.item(row, status_col)
+                break
+        self.assertIsNotNone(below_status)
+        self.assertEqual(
+            below_status.text(),
+            "NOMINAL BELOW CHANCE (no edge)",
+        )
+        self.assertIn("uncorrected", below_status.toolTip().lower())
+        below_text = format_report(below_report)
+        self.assertIn("nominal deviation below chance (no edge)", below_text)
+        self.assertIn("no useful predictability is supported", below_text)
+        self.assertNotIn(
+            "nominal uncorrected above-chance deviation",
+            below_text,
+        )
+
+        above_metrics = replace(
+            base_report.results["heuristic"],
+            z_scores={
+                **base_report.results["heuristic"].z_scores,
+                10: 2.5,
+            },
+            p_values={
+                **base_report.results["heuristic"].p_values,
+                10: 0.012,
+            },
+        )
+        above_report = replace(
+            base_report,
+            results={
+                **base_report.results,
+                "heuristic": above_metrics,
+            },
+        )
+        tab.display_report(
+            above_report,
+            format_report(above_report),
+            (10, 10),
+        )
+
+        self.assertEqual(
+            tab.conclusion_kpi.value_label.text(),
+            "NOMINAL ABOVE CHANCE",
+        )
+        above_status = None
+        for row in range(tab.comparison_table.rowCount()):
+            if (
+                tab.comparison_table.item(row, ranker_col).text()
+                == "heuristic"
+                and tab.comparison_table.item(row, k_col).text() == "10"
+            ):
+                above_status = tab.comparison_table.item(row, status_col)
+                break
+        self.assertIsNotNone(above_status)
+        self.assertEqual(
+            above_status.text(),
+            "NOMINAL ABOVE CHANCE (uncorrected)",
+        )
+        above_text = format_report(above_report)
+        self.assertIn(
+            "nominal uncorrected above-chance deviation",
+            above_text,
+        )
+        self.assertIn("requires independent validation", above_text)
+        tab.close()
+
+    def test_analyst_view_and_worker_display_burmese_summary(self):
+        from services.ollama_analyst import AnalystResult, deterministic_analysis
+
+        tab = BenchmarkTab()
+        repository = BenchmarkRepository()
+        report = walk_forward_benchmark(
+            repository.rows,
+            min_history=10,
+            rolling_window=10,
+        )
+        tab.display_report(report, format_report(report), (10, 10))
+
+        self.assertEqual(tab.views.count(), 8)
+        self.assertEqual(tab.views.tabText(7), "Analyst (Ollama)")
+        self.assertTrue(tab.analyze_button.isEnabled())
+        self.assertTrue(tab.analyst_output.isReadOnly())
+
+        fallback_text = deterministic_analysis(report)
+        tab._display_analyst_result(
+            AnalystResult(
+                text=fallback_text,
+                source="fallback",
+                warning="Local Ollama service is not reachable.",
+            )
+        )
+        self.assertEqual(tab.analyst_output.toPlainText(), fallback_text)
+        self.assertIn("Deterministic fallback", tab.analyst_status_label.text())
+        self.assertIn("not reachable", tab.analyst_status_label.text())
+
+        worker = AnalystWorker(report)
+        results = []
+        loop = QEventLoop()
+
+        def capture(result):
+            results.append(result)
+            loop.quit()
+
+        worker.completed.connect(capture)
+        with patch(
+            "ui.workers.generate_analysis",
+            return_value=AnalystResult(
+                text="• မြန်မာ သုံးသပ်ချက် — historical only, not a prediction.",
+                source="ollama",
+                model="qwen2.5:1.5b",
+            ),
+        ):
+            worker.start()
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+            worker.wait()
+
+        self.assertEqual(len(results), 1)
+        tab._display_analyst_result(results[0])
+        self.assertIn("qwen2.5:1.5b", tab.analyst_status_label.text())
+        self.assertIn("Ollama", tab.analyst_status_label.text())
+        self.assertIn("historical only", tab.analyst_output.toPlainText())
+
+        tab.clear_history()
+        self.assertFalse(tab.analyze_button.isEnabled())
+        self.assertEqual(tab.analyst_output.toPlainText(), "")
+        self.assertIn("Run a benchmark", tab.analyst_status_label.text())
         tab.close()
 
     def test_stale_run_result_is_ignored(self):

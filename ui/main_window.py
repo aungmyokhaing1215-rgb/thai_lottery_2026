@@ -730,6 +730,7 @@ class MainWindow(QMainWindow):
             self.worker,
             self.connection_worker,
             *self._benchmark_workers,
+            *self.benchmark_tab.background_workers(),
         )
         if any(worker is not None and worker.isRunning() for worker in workers):
             self.statusBar().showMessage(

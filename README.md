@@ -77,14 +77,21 @@ malformed rows and duplicate draw dates in the import batch, and upserts by
 
 An optional historical benchmark compares a uniform random reference with a
 heuristic ranker (prior 3UP frequency, lagged/rolling digit statistics, draw
-month, and day-of-month), a smoothed empirical lag-1/digit-class model, and an
+month, and day-of-month), a smoothed empirical lag-1/digit-class model, an
 experimental online L2-regularized factorized multinomial logistic regression
 ranker (scikit-learn; three digit-position models over prior-only global,
-rolling, transition, and calendar features). It uses an
-expanding-window walk-forward evaluation: every tested draw is scored
-using only earlier draws, and the logistic model is updated only after the
-draw has been scored. It is an experiment, not a prediction feature or
-gambling advice, and a historical result does not imply future performance.
+rolling, transition, and calendar features), and three digit-position
+tree/boosting rankers under `models/`: Random Forest (scikit-learn), XGBoost,
+and CatBoost. The CatBoost ranker uses native CatBoost when its wheel is
+installed; otherwise it falls back to scikit-learn HistGradientBoosting and
+labels that fallback in the watchlist reason. Tree/boosting models retrain
+periodically on strictly prior draws (at most the most recent 150 prior
+feature rows per position) and score held-out draws in blocks using only the
+model trained before each block. It uses an expanding-window walk-forward
+evaluation: every tested draw is scored using only earlier draws, and learned
+models are updated only after the draw has been scored. It is an experiment,
+not a prediction feature or gambling advice, and a historical result does not
+imply future performance.
 
 After setting up the database, run:
 
@@ -97,7 +104,9 @@ later draw is evaluated at K=10, 25, 50, and 100. `--min-history` and
 `--rolling-window` can adjust those settings. The report includes Hit@K,
 log-loss, multiclass Brier score, MRR (mean reciprocal rank with a uniform
 reference of about 0.0075), and an approximate binomial sanity check;
-nominal p-values are not corrected for multiple comparisons.
+nominal p-values are not corrected for multiple comparisons. Nominal
+deviations are labeled above chance (uncorrected) or below chance (no edge) so
+a below-chance result is not mistaken for predictive value.
 
 The report also includes PartialMatch@2 baseline rates for each ranker at K=10,
 25, 50, and 100: the share of draws where any Top-K code shares at least two
@@ -124,9 +133,11 @@ context, and export the report as `.txt` or visible audit rows as CSV. Optional
 auto-run is off by default and debounced when enabled. The **Comparison**
 view shows Hit@K, PartialMatch@2 positional and unordered multiset rates,
 log-loss, Brier, and MRR with uniform reference rows. The **Next-Draw
-Watchlist** view shows separate heuristic, statistical-ML, and logistic-ML
-desk-research rankings from the full stored history, with a tentative standard
-draw date, copy, and CSV export. Its Ranker Probability column is softmax over all 1,000
+Watchlist** view shows separate heuristic, statistical-ML, logistic-ML,
+Random Forest, XGBoost, and CatBoost desk-research rankings from the full
+stored history, with a tentative standard draw date, copy, and CSV export.
+Top-K selection (10/25/50) applies to every ranker tab. Its Ranker
+Probability column is softmax over all 1,000
 codes from the raw ranker score; it is uncalibrated and must not be read as a
 win probability or prediction. Its warning remains explicit: this is historical
 ranking only, not a prediction or gambling advice; verify the official GLO
@@ -135,6 +146,17 @@ The **Coverage & Gaps** and **Sub-Period Drift** views use the same fetched
 chronological rows and are computed in the benchmark worker. Coverage findings
 are advisory; drift metrics score each held-out draw using only strictly earlier
 draws and identify periods with insufficient evaluation data.
+
+The **Analyst (Ollama)** view is an optional local-only layer that sends a
+compact benchmark summary JSON to `http://127.0.0.1:11434` and asks the local
+Ollama model for a concise Burmese explanation. Set `OLLAMA_MODEL` to choose a
+chat-capable local model (auto-selection skips OCR/vision and sub-0.5B models)
+and `OLLAMA_BASE_URL` to override the endpoint. The response is accepted only
+if it contains Burmese text; otherwise, when Ollama is unreachable or no
+suitable model is installed, a deterministic Burmese summary is shown with an
+explicit warning. No database credentials or raw archive contents are sent,
+and the analyst output is exploratory commentary only, not a prediction or
+gambling advice.
 
 ## Tests
 

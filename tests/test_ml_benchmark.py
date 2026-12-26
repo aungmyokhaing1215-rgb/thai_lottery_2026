@@ -107,7 +107,15 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(report.results, shuffled_report.results)
         self.assertEqual(
             set(report.results),
-            {"uniform_random", "heuristic", "statistical_ml", "logistic_ml"},
+            {
+                "uniform_random",
+                "heuristic",
+                "statistical_ml",
+                "logistic_ml",
+                "random_forest",
+                "xgboost",
+                "catboost",
+            },
         )
         for k in TOP_K_VALUES:
             self.assertAlmostEqual(
@@ -181,6 +189,9 @@ class BenchmarkTests(unittest.TestCase):
             watchlist.heuristic,
             watchlist.statistical_ml,
             watchlist.logistic_ml,
+            watchlist.random_forest,
+            watchlist.xgboost,
+            watchlist.catboost,
         ):
             self.assertEqual([item.rank for item in candidates], list(range(1, 11)))
             self.assertTrue(all(len(item.code) == 3 for item in candidates))
@@ -189,6 +200,9 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("prior-only", watchlist.statistical_ml[0].reason)
         self.assertIn("prior-only", watchlist.logistic_ml[0].reason)
         self.assertIn("logistic regression", watchlist.logistic_ml[0].reason.lower())
+        self.assertIn("random forest", watchlist.random_forest[0].reason.lower())
+        self.assertIn("xgboost", watchlist.xgboost[0].reason.lower())
+        self.assertIn("catboost", watchlist.catboost[0].reason.lower())
 
     def test_statistical_watchlist_ranker_rejects_target_draw_and_future_history(self):
         rows = _draws(5)
@@ -218,14 +232,22 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn("multiset", text)
         self.assertIn("MRR", text)
         self.assertIn("mean reciprocal rank", text.lower())
-        for name in ("heuristic", "statistical_ml", "logistic_ml"):
+        for name in (
+            "heuristic",
+            "statistical_ml",
+            "logistic_ml",
+            "random_forest",
+            "xgboost",
+            "catboost",
+        ):
             result = report.results[name]
             for k in TOP_K_VALUES:
-                status = (
-                    "inconclusive: within approx. 95% random variance"
-                    if abs(result.z_scores[k]) <= 1.96
-                    else "nominal deviation from chance"
-                )
+                if abs(result.z_scores[k]) <= 1.96:
+                    status = "inconclusive: within approx. 95% random variance"
+                elif result.z_scores[k] > 0:
+                    status = "nominal deviation above chance (uncorrected)"
+                else:
+                    status = "nominal deviation below chance (no edge)"
                 self.assertIn(status, text)
 
 
@@ -686,6 +708,17 @@ class PartialMatchTests(unittest.TestCase):
             self.assertAlmostEqual(metrics.mrr, expected, places=12)
             self.assertGreater(metrics.mrr, 0.0)
             self.assertLessEqual(metrics.mrr, 1.0)
+        for name in ("random_forest", "xgboost", "catboost"):
+            metrics = report.results[name]
+            self.assertGreater(metrics.mrr, 0.0)
+            self.assertLessEqual(metrics.mrr, 1.0)
+            for k in TOP_K_VALUES:
+                self.assertGreaterEqual(metrics.best_pos_match_at_k[k], 0.0)
+                self.assertLessEqual(metrics.best_pos_match_at_k[k], 1.0)
+                self.assertGreaterEqual(
+                    metrics.best_multiset_match_at_k[k], 0.0
+                )
+                self.assertLessEqual(metrics.best_multiset_match_at_k[k], 1.0)
 
         shuffled_report = walk_forward_benchmark(
             list(reversed(_draws())),
@@ -699,7 +732,14 @@ class PartialMatchTests(unittest.TestCase):
         top_ten = build_next_draw_watchlist(rows, rolling_window=4, top_k=10)
         full = build_next_draw_watchlist(rows, rolling_window=4, top_k=1000)
 
-        for name in ("heuristic", "statistical_ml", "logistic_ml"):
+        for name in (
+            "heuristic",
+            "statistical_ml",
+            "logistic_ml",
+            "random_forest",
+            "xgboost",
+            "catboost",
+        ):
             candidates = getattr(full, name)
             self.assertEqual(len(candidates), 1000)
             self.assertAlmostEqual(
@@ -717,11 +757,11 @@ class PartialMatchTests(unittest.TestCase):
                 candidates[0].ranker_probability,
             )
             self.assertAlmostEqual(
-                candidates[0].ranker_probability
-                / candidates[-1].ranker_probability,
-                math.exp(
-                    candidates[0].ranker_score - candidates[-1].ranker_score
+                math.log(
+                    candidates[0].ranker_probability
+                    / candidates[-1].ranker_probability
                 ),
+                candidates[0].ranker_score - candidates[-1].ranker_score,
                 places=6,
             )
 
